@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#24285c"/>
+      <stop offset="0.4" stop-color="#6f4d94"/>
+      <stop offset="0.72" stop-color="#e7967f"/>
+      <stop offset="1" stop-color="#f8d9a6"/>
+    </linearGradient>
+    <linearGradient id="mist" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f8d9a6" stop-opacity="0"/>
+      <stop offset="1" stop-color="#f8d9a6" stop-opacity="0.35"/>
+    </linearGradient>
+    <linearGradient id="lake" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f0b48c" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#14122e" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1600" height="1000" fill="url(#sky)"/>
+
+  <!-- stars -->
+  <g fill="#ffffff" opacity="0.8">
+    <circle cx="150" cy="90" r="1.6"/>
+    <circle cx="330" cy="160" r="1.2" opacity=".6"/>
+    <circle cx="500" cy="70" r="1.8" opacity=".9"/>
+    <circle cx="690" cy="150" r="1.2" opacity=".55"/>
+    <circle cx="860" cy="80" r="1.5" opacity=".75"/>
+    <circle cx="1030" cy="140" r="1.2" opacity=".6"/>
+    <circle cx="1200" cy="70" r="1.6" opacity=".8"/>
+    <circle cx="1390" cy="150" r="1.2" opacity=".55"/>
+    <circle cx="1520" cy="90" r="1.5" opacity=".7"/>
+    <circle cx="250" cy="260" r="1.3" opacity=".5"/>
+    <circle cx="740" cy="280" r="1.1" opacity=".45"/>
+    <circle cx="1300" cy="290" r="1.3" opacity=".5"/>
+  </g>
+
+  <!-- sun / moon -->
+  <circle cx="1090" cy="520" r="190" fill="#ffe7bd" opacity="0.14"/>
+  <circle cx="1090" cy="520" r="130" fill="#ffe7bd" opacity="0.92"/>
+
+  <!-- birds -->
+  <g fill="none" stroke="#2a1e45" stroke-width="3" stroke-linecap="round" opacity="0.7">
+    <path d="M520 360 q12 -12 24 0 q12 -12 24 0"/>
+    <path d="M610 410 q9 -9 18 0 q9 -9 18 0"/>
+    <path d="M455 420 q8 -8 16 0 q8 -8 16 0"/>
+  </g>
+
+  <!-- far mountains -->
+  <path d="M0 720 L180 560 L320 690 L520 480 L700 670 L860 560 L1040 720 L1200 600 L1380 700 L1600 520 L1600 1000 L0 1000 Z" fill="#6a4a86" opacity="0.75"/>
+  <path d="M0 720 L180 560 L240 604 L160 640 L120 640 Z M520 480 L610 556 L560 590 L500 548 L470 560 Z M1600 520 L1500 588 L1540 612 L1600 580 Z" fill="#a888c2" opacity="0.4"/>
+
+  <!-- mid mountains -->
+  <path d="M0 800 L220 640 L430 790 L640 610 L850 800 L1080 660 L1300 800 L1600 640 L1600 1000 L0 1000 Z" fill="#3d2f63"/>
+
+  <!-- lake / valley reflection -->
+  <rect x="0" y="840" width="1600" height="160" fill="url(#lake)"/>
+
+  <!-- mist -->
+  <rect x="0" y="780" width="1600" height="160" fill="url(#mist)" opacity="0.5"/>
+
+  <!-- front mountains -->
+  <path d="M0 900 L260 760 L520 890 L800 720 L1100 900 L1360 780 L1600 880 L1600 1000 L0 1000 Z" fill="#1c1838"/>
+
+  <!-- tiny pines on the front ridge -->
+  <g fill="#11102a">
+    <path d="M760 742 l10 26 h-20 Z M790 756 l9 24 h-18 Z M830 754 l11 28 h-22 Z"/>
+    <path d="M1320 800 l10 26 h-20 Z M1350 790 l9 24 h-18 Z"/>
+  </g>
+</svg>

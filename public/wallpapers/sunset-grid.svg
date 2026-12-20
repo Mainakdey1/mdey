@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#12082b"/>
+      <stop offset="0.32" stop-color="#3a1461"/>
+      <stop offset="0.56" stop-color="#b3306f"/>
+      <stop offset="0.66" stop-color="#ff7a59"/>
+    </linearGradient>
+    <linearGradient id="sunGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff37c"/>
+      <stop offset="0.55" stop-color="#ff9d5c"/>
+      <stop offset="1" stop-color="#ff3d8b"/>
+    </linearGradient>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c0a3a"/>
+      <stop offset="1" stop-color="#070312"/>
+    </linearGradient>
+    <mask id="sunMask">
+      <rect width="1600" height="640" fill="#ffffff"/>
+      <rect x="0" y="498" width="1600" height="10" fill="#000000"/>
+      <rect x="0" y="530" width="1600" height="14" fill="#000000"/>
+      <rect x="0" y="558" width="1600" height="18" fill="#000000"/>
+      <rect x="0" y="586" width="1600" height="22" fill="#000000"/>
+      <rect x="0" y="614" width="1600" height="30" fill="#000000"/>
+    </mask>
+  </defs>
+
+  <rect width="1600" height="640" fill="url(#sky)"/>
+
+  <g fill="#ffffff" opacity="0.85">
+    <circle cx="140" cy="90" r="1.6"/>
+    <circle cx="320" cy="180" r="1.2" opacity=".7"/>
+    <circle cx="470" cy="70" r="1.8"/>
+    <circle cx="640" cy="200" r="1.2" opacity=".6"/>
+    <circle cx="860" cy="90" r="1.5" opacity=".8"/>
+    <circle cx="1040" cy="170" r="1.3" opacity=".7"/>
+    <circle cx="1190" cy="60" r="1.7"/>
+    <circle cx="1360" cy="160" r="1.2" opacity=".65"/>
+    <circle cx="1500" cy="80" r="1.6" opacity=".85"/>
+    <circle cx="240" cy="300" r="1.2" opacity=".5"/>
+    <circle cx="1300" cy="310" r="1.3" opacity=".5"/>
+    <circle cx="720" cy="330" r="1.1" opacity=".45"/>
+  </g>
+
+  <!-- striped synthwave sun -->
+  <circle cx="800" cy="640" r="235" fill="url(#sunGrad)" mask="url(#sunMask)"/>
+
+  <!-- distant ridge -->
+  <path d="M0 640 L0 612 L120 582 L230 608 L360 572 L500 602 L640 586 L800 614 L960 590 L1120 606 L1280 577 L1420 604 L1540 582 L1600 598 L1600 640 Z" fill="#1c0a3a"/>
+
+  <!-- horizon glow -->
+  <rect x="0" y="636" width="1600" height="5" fill="#ff7bb0" opacity="0.85"/>
+
+  <!-- ground -->
+  <rect y="640" width="1600" height="360" fill="url(#ground)"/>
+
+  <!-- perspective grid -->
+  <g stroke="#ff4fd8" stroke-width="2.5" opacity="0.75">
+    <line x1="800" y1="640" x2="-700" y2="1000"/>
+    <line x1="800" y1="640" x2="-200" y2="1000"/>
+    <line x1="800" y1="640" x2="200" y2="1000"/>
+    <line x1="800" y1="640" x2="470" y2="1000"/>
+    <line x1="800" y1="640" x2="660" y2="1000"/>
+    <line x1="800" y1="640" x2="800" y2="1000"/>
+    <line x1="800" y1="640" x2="940" y2="1000"/>
+    <line x1="800" y1="640" x2="1130" y2="1000"/>
+    <line x1="800" y1="640" x2="1400" y2="1000"/>
+    <line x1="800" y1="640" x2="1800" y2="1000"/>
+    <line x1="800" y1="640" x2="2300" y2="1000"/>
+  </g>
+  <g stroke="#8a6bff" stroke-width="2" opacity="0.55">
+    <line x1="0" y1="652" x2="1600" y2="652"/>
+    <line x1="0" y1="668" x2="1600" y2="668"/>
+    <line x1="0" y1="690" x2="1600" y2="690"/>
+    <line x1="0" y1="720" x2="1600" y2="720"/>
+    <line x1="0" y1="760" x2="1600" y2="760"/>
+    <line x1="0" y1="812" x2="1600" y2="812"/>
+    <line x1="0" y1="878" x2="1600" y2="878"/>
+    <line x1="0" y1="960" x2="1600" y2="960"/>
+  </g>
+</svg>

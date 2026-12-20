@@ -24,3 +24,120 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+/* ---------------------------------------------------------------------------
+   mdeyOS 95 — retro desktop chrome
+--------------------------------------------------------------------------- */
+
+.font-win {
+  font-family: Tahoma, "MS Sans Serif", Geneva, Verdana, Arial, sans-serif;
+}
+
+/* Raised 3D bevel (buttons, windows, menus). Pressing a bevel-out element
+   gives it the classic "pushed in" look. */
+.bevel-out {
+  box-shadow:
+    inset -1px -1px 0 #0a0a0a,
+    inset 1px 1px 0 #ffffff,
+    inset -2px -2px 0 #808080,
+    inset 2px 2px 0 #dfdfdf;
+}
+
+.bevel-out:active {
+  box-shadow:
+    inset 1px 1px 0 #808080,
+    inset -1px -1px 0 #ffffff,
+    inset 2px 2px 0 #0a0a0a,
+    inset -2px -2px 0 #dfdfdf;
+}
+
+/* Sunken 3D bevel (window bodies, active buttons, clock). */
+.bevel-in {
+  box-shadow:
+    inset 1px 1px 0 #808080,
+    inset -1px -1px 0 #ffffff,
+    inset 2px 2px 0 #0a0a0a,
+    inset -2px -2px 0 #dfdfdf;
+}
+
+.bevel-thin-in {
+  box-shadow:
+    inset 1px 1px 0 #808080,
+    inset -1px -1px 0 #ffffff;
+}
+
+.bevel-thin-out {
+  box-shadow:
+    inset 1px 1px 0 #ffffff,
+    inset -1px -1px 0 #808080;
+}
+
+.desktop-icon-label {
+  text-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.9),
+    0 0 4px rgba(0, 0, 0, 0.6);
+}
+
+/* Chunky Win95-style scrollbars inside app windows. */
+.win95-scroll::-webkit-scrollbar {
+  width: 15px;
+  height: 15px;
+}
+
+.win95-scroll::-webkit-scrollbar-track {
+  background: repeating-conic-gradient(#dfdfdf 0% 25%, #ffffff 0% 50%) 50% / 2px 2px;
+  box-shadow:
+    inset 1px 1px 0 #808080,
+    inset -1px -1px 0 #ffffff;
+}
+
+.win95-scroll::-webkit-scrollbar-thumb {
+  background: #c0c0c0;
+  box-shadow:
+    inset -1px -1px 0 #0a0a0a,
+    inset 1px 1px 0 #ffffff,
+    inset -2px -2px 0 #808080,
+    inset 2px 2px 0 #dfdfdf;
+}
+
+/* Animated equalizer bars for the "now playing" taskbar tray button. */
+@keyframes eq-bounce {
+  0%,
+  100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.eq-bar {
+  transform-origin: bottom;
+  animation: eq-bounce 0.8s ease-in-out infinite;
+}
+
+@keyframes win-open {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.win-open {
+  animation: win-open 140ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .win-open {
+    animation: none;
+  }
+
+  .eq-bar {
+    animation: none;
+    transform: scaleY(0.75);
+  }
+}

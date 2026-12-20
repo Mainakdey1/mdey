@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ffd9a6" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#ffd9a6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#b8d8e8" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#b8d8e8" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="36" height="36" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.7" fill="#cfc6b4"/>
+    </pattern>
+  </defs>
+
+  <rect width="1600" height="1000" fill="#faf9f6"/>
+  <circle cx="1320" cy="180" r="540" fill="url(#glow)"/>
+  <circle cx="180" cy="860" r="500" fill="url(#glow2)"/>
+  <rect width="1600" height="1000" fill="url(#dots)"/>
+
+  <!-- faint oversized rings -->
+  <g fill="none" stroke="#1f1f1f" stroke-opacity="0.06" stroke-width="2">
+    <circle cx="1280" cy="220" r="210"/>
+    <circle cx="1280" cy="220" r="290"/>
+    <circle cx="160" cy="880" r="190"/>
+    <circle cx="160" cy="880" r="270"/>
+  </g>
+</svg>

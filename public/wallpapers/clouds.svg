@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2e7fd4"/>
+      <stop offset="0.55" stop-color="#7cbdf1"/>
+      <stop offset="1" stop-color="#e2f2ff"/>
+    </linearGradient>
+    <linearGradient id="cloud" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#c9e2f7"/>
+    </linearGradient>
+    <radialGradient id="sun" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#fff9dc" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#fff9dc" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1600" height="1000" fill="url(#sky)"/>
+  <circle cx="1280" cy="170" r="200" fill="url(#sun)"/>
+  <circle cx="1280" cy="170" r="64" fill="#fff6c9" opacity="0.9"/>
+
+  <g fill="url(#cloud)">
+    <g transform="translate(90 210)" opacity="0.95">
+      <ellipse cx="90" cy="80" rx="105" ry="52"/>
+      <ellipse cx="205" cy="58" rx="130" ry="72"/>
+      <ellipse cx="330" cy="82" rx="105" ry="48"/>
+      <rect x="8" y="70" width="420" height="62" rx="31"/>
+    </g>
+
+    <g transform="translate(1010 330) scale(0.9)" opacity="0.92">
+      <ellipse cx="90" cy="80" rx="105" ry="52"/>
+      <ellipse cx="205" cy="58" rx="130" ry="72"/>
+      <ellipse cx="330" cy="82" rx="105" ry="48"/>
+      <rect x="8" y="70" width="420" height="62" rx="31"/>
+    </g>
+
+    <g transform="translate(620 110) scale(0.55)" opacity="0.8">
+      <ellipse cx="90" cy="80" rx="105" ry="52"/>
+      <ellipse cx="205" cy="58" rx="130" ry="72"/>
+      <ellipse cx="330" cy="82" rx="105" ry="48"/>
+      <rect x="8" y="70" width="420" height="62" rx="31"/>
+    </g>
+
+    <g transform="translate(170 560) scale(1.25)" opacity="0.95">
+      <ellipse cx="90" cy="80" rx="105" ry="52"/>
+      <ellipse cx="205" cy="58" rx="130" ry="72"/>
+      <ellipse cx="330" cy="82" rx="105" ry="48"/>
+      <rect x="8" y="70" width="420" height="62" rx="31"/>
+    </g>
+
+    <g transform="translate(1080 690) scale(1.1)" opacity="0.9">
+      <ellipse cx="90" cy="80" rx="105" ry="52"/>
+      <ellipse cx="205" cy="58" rx="130" ry="72"/>
+      <ellipse cx="330" cy="82" rx="105" ry="48"/>
+      <rect x="8" y="70" width="420" height="62" rx="31"/>
+    </g>
+
+    <g transform="translate(30 840) scale(0.6)" opacity="0.8">
+      <ellipse cx="90" cy="80" rx="105" ry="52"/>
+      <ellipse cx="205" cy="58" rx="130" ry="72"/>
+      <ellipse cx="330" cy="82" rx="105" ry="48"/>
+      <rect x="8" y="70" width="420" height="62" rx="31"/>
+    </g>
+
+    <g transform="translate(840 520) scale(0.45)" opacity="0.7">
+      <ellipse cx="90" cy="80" rx="105" ry="52"/>
+      <ellipse cx="205" cy="58" rx="130" ry="72"/>
+      <ellipse cx="330" cy="82" rx="105" ry="48"/>
+      <rect x="8" y="70" width="420" height="62" rx="31"/>
+    </g>
+  </g>
+</svg>

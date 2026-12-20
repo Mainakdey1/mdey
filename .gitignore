@@ -36,6 +36,9 @@ yarn-error.log*
 # vercel
 .vercel
 
+# personal audio — don't commit copyrighted tracks (see public/music/README.md)
+/public/music/the-grid.mp3
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts

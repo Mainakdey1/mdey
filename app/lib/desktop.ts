@@ -1,6 +1,12 @@
 import type { IconName, IconPackId } from "../components/Icon";
 
-export type AppId = "chat" | "projects" | "about" | "contact" | "settings";
+export type AppId =
+  | "chat"
+  | "projects"
+  | "about"
+  | "contact"
+  | "settings"
+  | "people";
 
 export interface Wallpaper {
   id: string;
@@ -24,11 +30,6 @@ export const ICON_PACKS: IconPackOption[] = [
     description: "Chunky 8-bit icons with crisp edges.",
   },
   {
-    id: "tron",
-    name: "Tron",
-    description: "Glowing cyan circuit icons on dark chips.",
-  },
-  {
     id: "classic",
     name: "Classic",
     description: "Colorful outlined icons.",
@@ -38,22 +39,12 @@ export const ICON_PACKS: IconPackOption[] = [
 /** Wallpaper shown to first-time visitors (before they pick one in Settings). */
 export const DEFAULT_WALLPAPER = "sunset-grid";
 
-/** Look applied by the `tron` command in the chat terminal. */
-export const TRON_WALLPAPER = "tron-grid";
-export const TRON_ICON_PACK: IconPackId = "tron";
-
 export const WALLPAPERS: Wallpaper[] = [
   {
     id: "sunset-grid",
     name: "Sunset Grid",
     background:
       '#1a0b36 url("/wallpapers/sunset-grid.svg") center / cover no-repeat',
-  },
-  {
-    id: "tron-grid",
-    name: "Tron Grid",
-    background:
-      '#02070c url("/wallpapers/tron-grid.svg") center / cover no-repeat',
   },
   {
     id: "teal",
@@ -143,6 +134,13 @@ export const APP_DEFS: Record<AppId, AppDef> = {
     w: 500,
     h: 500,
   },
+  people: {
+    label: "People",
+    title: "People — C:\\mdey\\people",
+    icon: "people",
+    w: 760,
+    h: 560,
+  },
 };
 
 /** Order shown on the desktop and in the Start menu. */
@@ -150,6 +148,7 @@ export const DESKTOP_APPS: AppId[] = [
   "chat",
   "projects",
   "about",
+  "people",
   "contact",
   "settings",
 ];

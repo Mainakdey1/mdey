@@ -8,10 +8,11 @@ export type IconName =
   | "about"
   | "contact"
   | "settings"
+  | "people"
   | "shutdown"
   | "computer";
 
-export type IconPackId = "pixel" | "classic" | "tron";
+export type IconPackId = "pixel" | "classic";
 
 const IconPackContext = createContext<IconPackId>("pixel");
 
@@ -114,6 +115,40 @@ const CLASSIC_ICONS: Record<IconName, ReactNode> = {
         fill="#8a8a8a"
         stroke="#1a1a1a"
         strokeWidth="1.5"
+      />
+    </>
+  ),
+  people: (
+    <>
+      <circle
+        cx="16"
+        cy="9"
+        r="2.7"
+        fill="#e3ab7d"
+        stroke="#1a1a1a"
+        strokeWidth="1.5"
+      />
+      <path
+        d="M14.4 14.4c3.1 0 5.5 1.7 6.1 5.1"
+        fill="#2f9e9e"
+        stroke="#1a1a1a"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+      />
+      <circle
+        cx="9"
+        cy="8"
+        r="3.3"
+        fill="#f7c59f"
+        stroke="#1a1a1a"
+        strokeWidth="1.5"
+      />
+      <path
+        d="M2.4 19.6c.6-3.5 3.1-5.4 6.6-5.4s6 1.9 6.6 5.4"
+        fill="#4f8ef7"
+        stroke="#1a1a1a"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
       />
     </>
   ),
@@ -248,6 +283,20 @@ const PIXEL_MAPS: Record<IconName, string[]> = {
     "............",
     "............",
   ],
+  people: [
+    "............",
+    "..kkk..kkk..",
+    ".ksssk.ksssk",
+    ".ksssk.ksssk",
+    "..kkk..kkk..",
+    ".kbbbk.kbbbk",
+    "kbbbbbkbbbbk",
+    "kbbbbbkbbbbk",
+    "kbbbbbkbbbbk",
+    ".kkkkk.kkkkk",
+    "............",
+    "............",
+  ],
   shutdown: [
     ".kkkkkkkkkk.",
     "krrrrrrrrrrk",
@@ -276,120 +325,6 @@ const PIXEL_MAPS: Record<IconName, string[]> = {
     "...kggggk...",
     "..kkkkkkkk..",
   ],
-};
-
-/* -------------------------------------------------------------------------- */
-/* Tron — glowing cyan circuits on dark chips                                 */
-/* -------------------------------------------------------------------------- */
-
-const TRON_TILE = (
-  <rect
-    x="1.5"
-    y="1.5"
-    width="21"
-    height="21"
-    rx="4.5"
-    fill="#03131b"
-    stroke="#19dff5"
-    strokeWidth="1.4"
-  />
-);
-
-const TRON_STROKE = {
-  fill: "none",
-  stroke: "#7df9ff",
-  strokeWidth: 1.8,
-  strokeLinecap: "round" as const,
-  strokeLinejoin: "round" as const,
-};
-
-const TRON_ICONS: Record<IconName, ReactNode> = {
-  chat: (
-    <>
-      {TRON_TILE}
-      <path
-        d="M7.2 8.2h9.6a1.4 1.4 0 0 1 1.4 1.4v4.4a1.4 1.4 0 0 1-1.4 1.4h-4.6l-2.8 2.1v-2.1H7.2a1.4 1.4 0 0 1-1.4-1.4V9.6a1.4 1.4 0 0 1 1.4-1.4Z"
-        {...TRON_STROKE}
-      />
-      <circle cx="9.4" cy="11.8" r="0.95" fill="#7df9ff" />
-      <circle cx="12" cy="11.8" r="0.95" fill="#7df9ff" />
-      <circle cx="14.6" cy="11.8" r="0.95" fill="#7df9ff" />
-    </>
-  ),
-  projects: (
-    <>
-      {TRON_TILE}
-      <g {...TRON_STROKE}>
-        <path d="M5.3 8.6h4l1.5 1.7h7.9a1 1 0 0 1 1 1v5.2a1 1 0 0 1-1 1H5.3a1 1 0 0 1-1-1v-6.9a1 1 0 0 1 1-1Z" />
-        <path d="M4.4 11.3h15.2" />
-      </g>
-    </>
-  ),
-  about: (
-    <>
-      {TRON_TILE}
-      <g {...TRON_STROKE}>
-        <circle cx="12" cy="9.9" r="2.7" />
-        <path d="M7 18.7c.5-2.7 2.5-4.1 5-4.1s4.5 1.4 5 4.1" />
-      </g>
-    </>
-  ),
-  contact: (
-    <>
-      {TRON_TILE}
-      <g {...TRON_STROKE}>
-        <rect x="5" y="8.2" width="14" height="9.2" rx="1.6" />
-        <path d="m5.5 9.3 6.5 4.5 6.5-4.5" />
-      </g>
-    </>
-  ),
-  settings: (
-    <>
-      {TRON_TILE}
-      <g
-        transform="translate(12 12) scale(0.56) translate(-12 -12)"
-        fill="none"
-        stroke="#7df9ff"
-        strokeWidth="2.6"
-        strokeLinejoin="round"
-      >
-        <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-        <circle cx="12" cy="12" r="3.2" />
-      </g>
-    </>
-  ),
-  shutdown: (
-    <>
-      {TRON_TILE}
-      <g
-        fill="none"
-        stroke="#ffa63d"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-      >
-        <path d="M12 7.3v5.1" />
-        <path d="M8.7 9.5a4.7 4.7 0 1 0 6.6 0" />
-      </g>
-    </>
-  ),
-  computer: (
-    <>
-      {TRON_TILE}
-      <rect
-        x="6.6"
-        y="9.1"
-        width="10.8"
-        height="5.9"
-        rx="0.8"
-        fill="#19dff5"
-        opacity="0.14"
-      />
-      <g {...TRON_STROKE}>
-        <rect x="4.6" y="7.3" width="14.8" height="9.5" rx="1.5" />
-        <path d="M9.4 19.4h5.2M12 16.8v2.6" />
-      </g>
-    </>
-  ),
 };
 
 function PixelRects({ rows }: { rows: string[] }) {
@@ -436,19 +371,6 @@ export function AppIcon({ name, className = "size-6", pack }: IconProps) {
         focusable="false"
       >
         <PixelRects rows={PIXEL_MAPS[name]} />
-      </svg>
-    );
-  }
-
-  if (resolvedPack === "tron") {
-    return (
-      <svg
-        viewBox="0 0 24 24"
-        className={className}
-        aria-hidden="true"
-        focusable="false"
-      >
-        {TRON_ICONS[name]}
       </svg>
     );
   }

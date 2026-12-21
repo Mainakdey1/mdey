@@ -1,12 +1,6 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AppIcon,
   IconPackProvider,
@@ -15,8 +9,8 @@ import {
 } from "./Icon";
 import Terminal from "./Terminal";
 import Window from "./Window";
+import PeopleRoom from "./PeopleRoom";
 import { AboutApp, ContactApp, ProjectsApp, SettingsApp } from "./apps";
-import type { BotReply } from "../lib/chat";
 import { profile } from "../lib/content";
 import {
   APP_DEFS,
@@ -24,18 +18,9 @@ import {
   DEFAULT_WALLPAPER,
   DESKTOP_APPS,
   ICON_PACKS,
-  TRON_ICON_PACK,
-  TRON_WALLPAPER,
   WALLPAPERS,
   type AppId,
 } from "../lib/desktop";
-import {
-  getTronMusic,
-  OFF_MUSIC,
-  startTronMusic,
-  stopTronMusic,
-  subscribeTronMusic,
-} from "../lib/music";
 
 interface WindowState {
   id: AppId;
@@ -59,25 +44,6 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), Math.max(min, max));
 }
 
-const getServerMusic = () => OFF_MUSIC;
-
-function EqualizerIcon() {
-  return (
-    <span aria-hidden="true" className="flex h-3.5 items-end gap-[2px]">
-      {[0, 1, 2, 3].map((bar) => (
-        <span
-          key={bar}
-          className="eq-bar h-full w-[3px] rounded-[1px] bg-[#19dff5]"
-          style={{
-            animationDelay: `${bar * 0.13}s`,
-            animationDuration: `${0.72 + bar * 0.11}s`,
-          }}
-        />
-      ))}
-    </span>
-  );
-}
-
 export default function Desktop() {
   const [windows, setWindows] = useState<WindowState[]>(INITIAL_WINDOWS);
   const [activeId, setActiveId] = useState<AppId | null>("chat");
@@ -85,21 +51,12 @@ export default function Desktop() {
   const [poweredOff, setPoweredOff] = useState(false);
   const [wallpaper, setWallpaper] = useState(DEFAULT_WALLPAPER);
   const [iconPack, setIconPack] = useState<IconPackId>(DEFAULT_ICON_PACK);
-  const [tronMode, setTronMode] = useState(false);
+  const [peopleOpen, setPeopleOpen] = useState(false);
   const [now, setNow] = useState<Date | null>(null);
-  const music = useSyncExternalStore(
-    subscribeTronMusic,
-    getTronMusic,
-    getServerMusic,
-  );
 
   const zRef = useRef(20);
   const cascadeRef = useRef(0);
   const userMovedRef = useRef(false);
-  const previousLookRef = useRef<{
-    wallpaper: string;
-    iconPack: IconPackId;
-  } | null>(null);
 
   // Centre the chat window on first load (desktop sizes only).
   useEffect(() => {
@@ -178,6 +135,12 @@ export default function Desktop() {
 
   const openApp = (id: AppId) => {
     setStartOpen(false);
+
+    // The People space is a full-screen takeover, not a window.
+    if (id === "people") {
+      setPeopleOpen(true);
+      return;
+    }
 
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -260,7 +223,6 @@ export default function Desktop() {
 
   const shutdown = () => {
     setStartOpen(false);
-    stopTronMusic();
     setPoweredOff(true);
   };
 
@@ -296,86 +258,6 @@ export default function Desktop() {
     WALLPAPERS.find((item) => item.id === DEFAULT_WALLPAPER) ??
     WALLPAPERS[0];
 
-  // The Tron title-bar/taskbar accents follow the look (wallpaper + icons).
-  const tronLook = wallpaper === TRON_WALLPAPER && iconPack === TRON_ICON_PACK;
-
-  const applyLook = (nextWallpaper: string, nextIconPack: IconPackId) => {
-    setWallpaper(nextWallpaper);
-    window.localStorage.setItem(WALLPAPER_KEY, nextWallpaper);
-    setIconPack(nextIconPack);
-    window.localStorage.setItem(ICON_PACK_KEY, nextIconPack);
-  };
-
-  // Client-side commands handled by the desktop before the chat bot answers.
-  const handleCommand = async (raw: string): Promise<BotReply | null> => {
-    const command = raw
-      .trim()
-      .toLowerCase()
-      .replace(/^\$\s*/, "")
-      .replace(/\s+/g, " ");
-
-    if (command === "tron off" || command === "tron stop") {
-      const hadPreviousLook = tronMode && previousLookRef.current !== null;
-      const wasOn = tronMode || tronLook || music.mode !== "off";
-
-      stopTronMusic();
-      if (tronMode) {
-        const previous = previousLookRef.current;
-        applyLook(
-          previous?.wallpaper ?? DEFAULT_WALLPAPER,
-          previous?.iconPack ?? DEFAULT_ICON_PACK,
-        );
-        previousLookRef.current = null;
-      } else if (tronLook) {
-        // Tron look survived a reload, so the earlier look is unknown.
-        applyLook(DEFAULT_WALLPAPER, DEFAULT_ICON_PACK);
-      }
-      setTronMode(false);
-
-      return {
-        lines: wasOn
-          ? [
-              hadPreviousLook
-                ? "Leaving the Grid. Music stopped and your previous desktop look is back."
-                : "Leaving the Grid. Music stopped and the default look is back.",
-            ]
-          : ["You're not in the Grid right now. Type 'tron' to enter."],
-        suggestions: ["tron", "help"],
-      };
-    }
-
-    if (command !== "tron" && command !== "tron on") return null;
-
-    if (!tronMode) {
-      // If the Tron look already survived a reload there is nothing to save.
-      previousLookRef.current = tronLook ? null : { wallpaper, iconPack };
-    }
-    applyLook(TRON_WALLPAPER, TRON_ICON_PACK);
-    setTronMode(true);
-
-    // Called synchronously inside the user's command, so audio may start.
-    const started = await startTronMusic();
-
-    const lines = [
-      "Entering the Grid…",
-      "  wallpaper : Tron Grid",
-      "  icons     : Tron",
-    ];
-    if (started.mode === "track") {
-      lines.push(`  music     : ${started.title} (looped)`);
-    } else if (started.mode === "synth") {
-      lines.push(
-        `  music     : ${started.title}`,
-        "              (drop the real track at public/music/the-grid.mp3)",
-      );
-    } else {
-      lines.push("  music     : unavailable in this browser");
-    }
-    lines.push("Type 'tron off' to leave the Grid.");
-
-    return { lines, suggestions: ["tron off", "help"] };
-  };
-
   const timeLabel = now
     ? now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
     : "--:--";
@@ -383,7 +265,7 @@ export default function Desktop() {
   const renderApp = (id: AppId) => {
     switch (id) {
       case "chat":
-        return <Terminal onCommand={handleCommand} />;
+        return <Terminal />;
       case "projects":
         return <ProjectsApp />;
       case "about":
@@ -422,6 +304,8 @@ export default function Desktop() {
   return (
     <IconPackProvider pack={iconPack}>
       <main
+        aria-hidden={peopleOpen || undefined}
+        inert={peopleOpen || undefined}
         className="relative h-dvh w-full overflow-hidden font-win text-black"
         style={{ background: currentWallpaper.background }}
       >
@@ -436,13 +320,7 @@ export default function Desktop() {
                 aria-label={`Open ${APP_DEFS[id].label}`}
                 className="group flex w-24 flex-col items-center gap-1 rounded-sm p-2 text-center outline-none hover:bg-white/15 focus-visible:bg-white/15 focus-visible:ring-2 focus-visible:ring-white/80"
               >
-                <span
-                  className={`flex size-11 items-center justify-center rounded-md ring-1 ${
-                    tronLook
-                      ? "bg-[#03131b]/80 shadow-[0_0_16px_rgba(34,230,255,0.35)] ring-cyan-300/50"
-                      : "bg-white/10 shadow-[0_2px_8px_rgba(0,0,0,0.28)] ring-black/20"
-                  }`}
-                >
+                <span className="flex size-11 items-center justify-center rounded-md bg-white/10 shadow-[0_2px_8px_rgba(0,0,0,0.28)] ring-1 ring-black/20">
                   <AppIcon name={APP_DEFS[id].icon} className="size-8" />
                 </span>
                 <span className="desktop-icon-label text-xs leading-tight text-white">
@@ -467,7 +345,6 @@ export default function Desktop() {
           zIndex={win.z}
           active={activeId === win.id}
           minimized={win.minimized}
-          tron={tronLook}
           onFocus={() => focusWindow(win.id)}
           onClose={() => closeWindow(win.id)}
           onMinimize={() => minimizeWindow(win.id)}
@@ -490,13 +367,7 @@ export default function Desktop() {
             aria-label="Start menu"
             className="fixed bottom-11 left-1.5 z-[600] w-64 bg-[#c0c0c0] p-1 select-none bevel-out"
           >
-            <div
-              className={`mb-1 flex items-center gap-3 px-3 py-2.5 text-white ${
-                tronLook
-                  ? "bg-gradient-to-r from-[#001b26] to-[#00a3c4]"
-                  : "bg-gradient-to-r from-[#000080] to-[#1084d0]"
-              }`}
-            >
+            <div className="mb-1 flex items-center gap-3 bg-gradient-to-r from-[#000080] to-[#1084d0] px-3 py-2.5 text-white">
               <AppIcon name="computer" className="size-7 shrink-0" />
               <div className="min-w-0">
                 <p className="truncate text-sm font-bold leading-tight">
@@ -582,30 +453,18 @@ export default function Desktop() {
           })}
         </nav>
 
-        {music.mode !== "off" && (
-          <button
-            type="button"
-            onClick={() => stopTronMusic()}
-            aria-label={`Stop music: ${music.title}`}
-            title={`${music.title} — click to stop`}
-            className="bevel-thin-in flex h-8 shrink-0 items-center gap-1.5 bg-[#03131b] px-2.5 text-xs text-[#7df9ff] hover:bg-[#062330] focus-visible:outline-1 focus-visible:outline-black"
-          >
-            <EqualizerIcon />
-            <span className="hidden max-w-44 truncate md:inline">
-              {music.title}
-            </span>
-          </button>
-        )}
-
-        <div
-          className={`bevel-thin-in flex h-8 shrink-0 items-center px-3 text-xs tabular-nums ${
-            tronLook ? "bg-[#03131b] text-[#5ff4ff]" : ""
-          }`}
-        >
+        <div className="bevel-thin-in flex h-8 shrink-0 items-center px-3 text-xs tabular-nums">
           {timeLabel}
         </div>
       </footer>
       </main>
+
+      {/* People: full-screen takeover with no taskbar or Start menu */}
+      {peopleOpen && (
+        <div className="fixed inset-0 z-[800]">
+          <PeopleRoom onExit={() => setPeopleOpen(false)} />
+        </div>
+      )}
     </IconPackProvider>
   );
 }

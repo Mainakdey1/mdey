@@ -359,13 +359,7 @@ export function SettingsApp({
                           : "bevel-thin-out bg-[#c0c0c0] hover:bg-[#d4d0c8]"
                       }`}
                     >
-                      <span
-                        className={`flex items-center justify-between gap-1 border px-3 py-2.5 ${
-                          pack.id === "tron"
-                            ? "border-cyan-400/40 bg-[#03131b]"
-                            : "border-black/10 bg-[#faf9f6]"
-                        }`}
-                      >
+                      <span className="flex items-center justify-between gap-1 border border-black/10 bg-[#faf9f6] px-3 py-2.5">
                         {ICON_PREVIEW.map((icon) => (
                           <AppIcon
                             key={icon}

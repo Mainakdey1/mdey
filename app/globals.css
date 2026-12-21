@@ -100,22 +100,6 @@ body {
     inset 2px 2px 0 #dfdfdf;
 }
 
-/* Animated equalizer bars for the "now playing" taskbar tray button. */
-@keyframes eq-bounce {
-  0%,
-  100% {
-    transform: scaleY(0.3);
-  }
-  50% {
-    transform: scaleY(1);
-  }
-}
-
-.eq-bar {
-  transform-origin: bottom;
-  animation: eq-bounce 0.8s ease-in-out infinite;
-}
-
 @keyframes win-open {
   from {
     opacity: 0;
@@ -134,10 +118,5 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .win-open {
     animation: none;
-  }
-
-  .eq-bar {
-    animation: none;
-    transform: scaleY(0.75);
   }
 }

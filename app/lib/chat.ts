@@ -30,7 +30,6 @@ export const INITIAL_SUGGESTIONS = [
   "projects",
   "skills",
   "contact",
-  "tron",
   "help",
 ];
 
@@ -98,8 +97,6 @@ const ANSWERS: Record<string, BotReply> = {
       "  projects    what has he built?",
       "  skills      what does he work with?",
       "  contact     how to reach him",
-      "  tron        enter the Grid — Tron theme + music",
-      "  tron off    leave the Grid and restore your look",
       "  clear       wipe the screen",
       "Anything else? This bot is scripted — email me for",
       "the real conversation.",

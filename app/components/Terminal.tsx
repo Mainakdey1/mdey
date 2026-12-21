@@ -12,7 +12,6 @@ import {
   askBot,
   GREETING,
   INITIAL_SUGGESTIONS,
-  type BotReply,
 } from "../lib/chat";
 
 interface Line {
@@ -24,20 +23,11 @@ interface Line {
 const USER_PROMPT = "visitor@mdey:~$";
 const BOT_PROMPT = "bot@mdey:~$";
 
-interface TerminalProps {
-  /**
-   * Lets desktop commands (like `tron`) run side effects such as switching the
-   * theme or starting music. Return a reply to skip `askBot`, or null to let
-   * the bot answer normally.
-   */
-  onCommand?: (raw: string) => Promise<BotReply | null> | BotReply | null;
-}
-
 /**
  * Frameless chat body. The desktop's Window component supplies the chrome
  * (title bar, minimize/close buttons, dragging).
  */
-export default function Terminal({ onCommand }: TerminalProps) {
+export default function Terminal() {
   const [lines, setLines] = useState<Line[]>([
     { id: 0, role: "bot", text: GREETING },
   ]);
@@ -81,10 +71,7 @@ export default function Terminal({ onCommand }: TerminalProps) {
       ]);
 
       try {
-        // Run desktop commands first (and synchronously inside the gesture,
-        // so audio is allowed to start), then fall back to the bot.
-        const commandReply = onCommand ? await onCommand(text) : null;
-        const reply = commandReply ?? (await askBot(text));
+        const reply = await askBot(text);
         if (!alive.current) return;
 
         if (reply.clear) {
@@ -124,7 +111,7 @@ export default function Terminal({ onCommand }: TerminalProps) {
         }
       }
     },
-    [busy, onCommand],
+    [busy],
   );
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {

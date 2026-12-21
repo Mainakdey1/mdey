@@ -12,8 +12,6 @@ interface WindowProps {
   zIndex: number;
   active: boolean;
   minimized: boolean;
-  /** Tron mode: dark teal/cyan title bar instead of the classic blue. */
-  tron?: boolean;
   onFocus: () => void;
   onClose: () => void;
   onMinimize: () => void;
@@ -37,7 +35,6 @@ export default function Window({
   zIndex,
   active,
   minimized,
-  tron = false,
   onFocus,
   onClose,
   onMinimize,
@@ -103,12 +100,8 @@ export default function Window({
         onPointerCancel={endDrag}
         className={`flex h-7 shrink-0 touch-none items-center gap-1.5 px-1.5 select-none sm:cursor-move ${
           active
-            ? tron
-              ? "bg-gradient-to-r from-[#001b26] via-[#00536b] to-[#00a3c4] text-[#ecfeff]"
-              : "bg-gradient-to-r from-[#000080] to-[#1084d0] text-white"
-            : tron
-              ? "bg-[#1d2d34] text-[#9fcfd8]"
-              : "bg-[#808080] text-[#e6e3da]"
+            ? "bg-gradient-to-r from-[#000080] to-[#1084d0] text-white"
+            : "bg-[#808080] text-[#e6e3da]"
         }`}
       >
         <span className="shrink-0" aria-hidden="true">

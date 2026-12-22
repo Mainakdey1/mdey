@@ -8,10 +8,13 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import * as THREE from "three";
-import { PEOPLE, type Person } from "../lib/people";
 import {
-  lookFromSeed,
-  rarityColor,
+  PEOPLE,
+  lookForPerson,
+  type Person,
+} from "../lib/people";
+import {
+  supportPointsForLook,
   type CharacterRig,
 } from "../lib/room/character";
 import { createWorld, type World } from "../lib/room/world";
@@ -20,14 +23,24 @@ import {
   CHARACTER_PIVOT_Y,
 } from "../lib/room/metrics";
 import { supportHeight, uprightness, yawFromQuat } from "../lib/room/physics";
+import { chime } from "../lib/room/sound";
 import {
   canGrab,
   createAgents,
   grabAgent,
+  removeAgent,
+  spawnAgent,
   throwAgent,
   updateAgents,
   type Agent,
 } from "../lib/room/sim";
+import {
+  personFromOwn,
+  VISITOR_LIMIT,
+  type OwnChibi,
+  type PeopleResponse,
+} from "../lib/visitor";
+import CharacterCreator from "./CharacterCreator";
 import PersonProfile from "./PersonProfile";
 
 const PROJECTED = new THREE.Vector3();
@@ -47,6 +60,13 @@ const MAX_THROW_SPEED = 22;
 const DRAG_THRESHOLD = 5;
 /** Pointer history window used to measure throw velocity. */
 const VELOCITY_WINDOW = 110;
+
+/** Host entrance: drop in from above the camera frame, squash, then hop. */
+const HOST_DROP_HEIGHT = 15;
+const HOST_FALL_TIME = 0.9;
+const HOST_IMPACT_SQUASH_TIME = 0.16;
+const HOST_SETTLE_TIME = 0.44;
+const HOST_ENTRANCE_TIME = HOST_FALL_TIME + HOST_SETTLE_TIME;
 
 interface DragState {
   pointerId: number;
@@ -71,10 +91,20 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const worldRef = useRef<World | null>(null);
   const agentsRef = useRef<Agent[]>([]);
+  const rigsRef = useRef(new Map<string, CharacterRig>());
   const hoverRef = useRef<string | null>(null);
   const bubbleRefs = useRef(new Map<string, HTMLDivElement>());
   const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
   const dragRef = useRef<DragState | null>(null);
+
+  const [roster, setRoster] = useState<Person[]>(PEOPLE);
+  const [mine, setMine] = useState<OwnChibi | null>(null);
+  const [registrationOpen, setRegistrationOpen] = useState(false);
+  const [serviceAvailable, setServiceAvailable] = useState(false);
+  const [visitorCount, setVisitorCount] = useState(0);
+  const [visitorLimit, setVisitorLimit] = useState(VISITOR_LIMIT);
+  const [rosterLoaded, setRosterLoaded] = useState(false);
+  const [creator, setCreator] = useState<"create" | "edit" | null>(null);
 
   const [hoverPerson, setHoverPerson] = useState<Person | null>(null);
   const [heldId, setHeldId] = useState<string | null>(null);
@@ -100,15 +130,36 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     const agents = createAgents(PEOPLE);
     agentsRef.current = agents;
     const rigs = new Map<string, CharacterRig>();
+    rigsRef.current = rigs;
     for (const agent of agents) {
       rigs.set(
         agent.person.id,
-        world.addCharacter(
-          agent.person.id,
-          lookFromSeed(agent.person.seed, agent.person.rarity),
-        ),
+        world.addCharacter(agent.person.id, lookForPerson(agent.person)),
       );
     }
+
+    // The host drops into the space while the visitor roster loads in parallel.
+    // Always plays, even when reduced motion is enabled.
+    const hostAgent =
+      agents.find((agent) => agent.person.host) ?? null;
+    let hostDrop = 0;
+    let hostLanded = !hostAgent;
+    if (hostAgent) {
+      hostAgent.entering = true;
+      hostAgent.timer = 0.35;
+      const hostRig = rigs.get(hostAgent.person.id);
+      if (hostRig) {
+        hostRig.group.position.set(
+          hostAgent.x,
+          HOST_DROP_HEIGHT,
+          hostAgent.y,
+        );
+      }
+      world.placeShadow(hostAgent.person.id, hostAgent.x, hostAgent.y, HOST_DROP_HEIGHT);
+    }
+
+    // Chirp softly whenever two chibis start a conversation.
+    chime.attach();
 
     const reduceMotion = window.matchMedia(
       "(prefers-reduced-motion: reduce)",
@@ -132,12 +183,55 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       last = time;
       if (document.hidden) return;
 
-      updateAgents(agents, dt, undefined, { wander: !reduceMotion });
+      // Advance the host's drop-in; visitors are already loading/roaming.
+      if (!hostLanded && hostAgent) {
+        hostDrop += dt;
+        if (hostDrop >= HOST_ENTRANCE_TIME) {
+          hostDrop = HOST_ENTRANCE_TIME;
+          hostLanded = true;
+          hostAgent.entering = false;
+          hostAgent.timer = 0.25 + Math.random() * 0.3;
+        }
+      }
+
+      const hostEntranceActive = !hostLanded && hostAgent !== null;
+      let hostOffsetY = 0;
+      let hostSquashY = 1;
+      let hostSquashXZ = 1;
+      let hostFalling = false;
+      if (hostEntranceActive) {
+        if (hostDrop < HOST_FALL_TIME) {
+          const u = hostDrop / HOST_FALL_TIME;
+          hostOffsetY = HOST_DROP_HEIGHT * (1 - u * u);
+          hostFalling = true;
+        } else {
+          const settled = hostDrop - HOST_FALL_TIME;
+          if (settled < HOST_IMPACT_SQUASH_TIME) {
+            const s = Math.sin(
+              Math.PI * (settled / HOST_IMPACT_SQUASH_TIME),
+            );
+            hostSquashY = 1 - 0.26 * s;
+            hostSquashXZ = 1 + 0.14 * s;
+          } else {
+            const u =
+              (settled - HOST_IMPACT_SQUASH_TIME) /
+              (HOST_SETTLE_TIME - HOST_IMPACT_SQUASH_TIME);
+            hostOffsetY = 0.35 * Math.sin(Math.PI * u) * (1 - 0.25 * u);
+          }
+        }
+      }
+
+      // The crowd always wanders and chats. Reduced motion only trims the
+      // decorative idle bob and head sway further down, never the whole crowd.
+      updateAgents(agents, dt, Math.random, {
+        onChatStart: (a, b) => chime.playChat(a.seed, b.seed),
+      });
 
       for (const agent of agents) {
         const rig = rigs.get(agent.person.id);
         if (!rig) continue;
 
+        const hostEntrance = hostEntranceActive && agent === hostAgent;
         const flight = agent.flight;
         const held = agent.state === "held";
         const thrown = agent.state === "thrown" && flight !== null;
@@ -170,9 +264,16 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
           rig.group.quaternion.setFromAxisAngle(UP, nextYaw);
           rig.group.position.set(
             agent.x,
-            held ? CHARACTER_HOLD_HEIGHT : 0,
+            (held ? CHARACTER_HOLD_HEIGHT : 0) +
+              (hostEntrance ? hostOffsetY : 0),
             agent.y,
           );
+        }
+
+        if (hostEntrance) {
+          rig.group.scale.set(hostSquashXZ, hostSquashY, hostSquashXZ);
+        } else {
+          rig.group.scale.set(1, 1, 1);
         }
 
         // The floor shadow stays under the character and shrinks with height.
@@ -191,11 +292,13 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
                 agent.support,
               ),
           );
+        } else if (hostEntrance) {
+          clearance = hostOffsetY;
         }
         world.placeShadow(agent.person.id, agent.x, agent.y, clearance);
 
         const walking =
-          agent.state === "walk" ||
+          (agent.state === "walk" && agent.moving) ||
           (returning &&
             flight !== null &&
             uprightness(flight, agent.angle) > 0.75);
@@ -232,6 +335,29 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
           rig.body.position.y = 0;
           rig.body.rotation.set(0, 0, 0);
           rig.head.rotation.set(0, 0, twitch);
+        } else if (hostEntrance) {
+          if (hostFalling) {
+            // Arms up and legs dangling while dropping in from above.
+            const wobble = Math.sin(time * 0.012);
+            const spread = 0.72 + wobble * 0.08;
+            rig.leftArm.rotation.set(-0.35 + wobble * 0.12, 0, -spread);
+            rig.rightArm.rotation.set(-0.35 - wobble * 0.12, 0, spread);
+            rig.leftLeg.rotation.set(0.28 + wobble * 0.1, 0, -0.12);
+            rig.rightLeg.rotation.set(0.28 - wobble * 0.1, 0, 0.12);
+            rig.body.position.y = 0;
+            rig.body.rotation.set(0.06 + wobble * 0.035, 0, wobble * 0.03);
+            rig.head.rotation.set(-0.1, 0, wobble * 0.05);
+          } else {
+            // Squash on impact, then a small rebound hop.
+            const squash = 1 - hostSquashY;
+            rig.leftArm.rotation.set(-0.1, 0, -0.25 - squash * 1.8);
+            rig.rightArm.rotation.set(-0.1, 0, 0.25 + squash * 1.8);
+            rig.leftLeg.rotation.set(0, 0, -0.08 - squash * 0.4);
+            rig.rightLeg.rotation.set(0, 0, 0.08 + squash * 0.4);
+            rig.body.position.y = 0;
+            rig.body.rotation.set(0, 0, 0);
+            rig.head.rotation.set(0.06, 0, 0);
+          }
         } else {
           const swing = walking ? Math.sin(agent.animT * 2.6) * 0.62 : 0;
           rig.leftLeg.rotation.set(swing, 0, 0);
@@ -295,22 +421,155 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     return () => {
       cancelAnimationFrame(raf);
       observer.disconnect();
+      chime.dispose();
       world.dispose();
       worldRef.current = null;
       agentsRef.current = [];
+      rigs.clear();
     };
   }, []);
 
-  // Esc leaves the space (but only when no profile card is open).
+  // Load visitor chibis from the database and add them to the live crowd.
+  // The host is already in the space; visitors join as soon as they arrive.
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadRoster = async () => {
+      try {
+        const response = await fetch("/api/people", { cache: "no-store" });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = (await response.json()) as PeopleResponse;
+        if (cancelled) return;
+
+        const world = worldRef.current;
+        const agents = agentsRef.current;
+        if (world) {
+          for (const person of data.people) {
+            if (agents.some((agent) => agent.person.id === person.id)) continue;
+            const agent = spawnAgent(agents, person);
+            const rig = world.addCharacter(person.id, lookForPerson(person));
+            rig.group.position.set(agent.x, 0, agent.y);
+            rig.group.quaternion.setFromAxisAngle(UP, agent.angle);
+            rigsRef.current.set(person.id, rig);
+            world.placeShadow(person.id, agent.x, agent.y, 0);
+          }
+        }
+
+        setRoster(data.people);
+        setMine(data.mine);
+        setRegistrationOpen(data.registrationOpen);
+        setServiceAvailable(data.serviceAvailable);
+        setVisitorCount(data.visitorCount);
+        setVisitorLimit(data.visitorLimit);
+      } catch {
+        if (!cancelled) setServiceAvailable(false);
+      } finally {
+        if (!cancelled) setRosterLoaded(true);
+      }
+    };
+
+    void loadRoster();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Esc leaves the space (but only when no profile or creator is open).
   useEffect(() => {
     if (!onExit) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || selected) return;
+      if (event.key !== "Escape" || selected || creator) return;
       onExit();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onExit, selected]);
+  }, [onExit, selected, creator]);
+
+  const handleCreatorSaved = (chibi: OwnChibi, mode: "create" | "edit") => {
+    const world = worldRef.current;
+    const agents = agentsRef.current;
+    const person = personFromOwn(chibi);
+    const existing = agents.find((agent) => agent.person.id === person.id);
+
+    if (mode === "create" || !existing) {
+      // A new chibi pops in near the front of the crowd.
+      if (world) {
+        const agent = spawnAgent(agents, person, Math.random, {
+          x: 0,
+          y: 3.4,
+        });
+        const rig = world.addCharacter(person.id, lookForPerson(person));
+        rig.group.position.set(agent.x, 0, agent.y);
+        rig.group.quaternion.setFromAxisAngle(UP, agent.angle);
+        rigsRef.current.set(person.id, rig);
+        world.placeShadow(person.id, agent.x, agent.y, 0);
+      }
+      setRoster((prev) => [...prev.filter((p) => p.id !== person.id), person]);
+      setVisitorCount((count) => count + 1);
+      setRegistrationOpen(
+        visitorCount + 1 < visitorLimit,
+      );
+      setMine(chibi);
+      setCreator(null);
+      setSelected(person);
+      return;
+    }
+
+    // Editing: keep the same character in place and swap the rig for the new
+    // look (the gender toggle can change hair and accessories).
+    existing.person = person;
+    existing.support = supportPointsForLook(lookForPerson(person));
+    if (world) {
+      world.removeCharacter(person.id);
+      const rig = world.addCharacter(person.id, lookForPerson(person));
+      rig.group.position.set(existing.x, 0, existing.y);
+      rig.group.quaternion.setFromAxisAngle(UP, existing.angle);
+      rigsRef.current.set(person.id, rig);
+      world.placeShadow(person.id, existing.x, existing.y, 0);
+    }
+    setRoster((prev) =>
+      prev.map((p) => (p.id === person.id ? person : p)),
+    );
+    setMine(chibi);
+    setCreator(null);
+    setSelected((prev) => (prev && prev.id === person.id ? person : prev));
+    setHoverPerson((prev) => (prev && prev.id === person.id ? person : prev));
+  };
+
+  const handleRemoveOwn = async () => {
+    if (!mine) return;
+    const response = await fetch("/api/people/me", {
+      method: "DELETE",
+      cache: "no-store",
+    });
+    const data = (await response.json().catch(() => null)) as {
+      error?: string;
+    } | null;
+    if (!response.ok) {
+      throw new Error(data?.error || "Couldn't remove your chibi.");
+    }
+
+    const id = mine.id;
+    removeAgent(agentsRef.current, id);
+    rigsRef.current.delete(id);
+    worldRef.current?.removeCharacter(id);
+    if (dragRef.current?.id === id) {
+      dragRef.current = null;
+      setHeldId(null);
+      if (worldRef.current) worldRef.current.controls.enabled = true;
+    }
+    if (hoverRef.current === id) {
+      hoverRef.current = null;
+      setHoverPerson(null);
+      worldRef.current?.placeHover(0, 0, false);
+    }
+
+    setRoster((prev) => prev.filter((p) => p.id !== id));
+    setMine(null);
+    setSelected(null);
+    setVisitorCount((count) => Math.max(0, count - 1));
+    setRegistrationOpen(true);
+  };
 
   const pick = (clientX: number, clientY: number): string | null => {
     const world = worldRef.current;
@@ -544,20 +803,53 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     finishDrag(event, true);
   };
 
-  const accent = "#f5b841";
+  const ownPerson = mine
+    ? roster.find((person) => person.id === mine.id) ?? personFromOwn(mine)
+    : null;
+  const ownSelected = Boolean(mine && selected && selected.id === mine.id);
+  const full = serviceAvailable && visitorCount >= visitorLimit;
+  const createLabel = !rosterLoaded
+    ? "Loading visitors…"
+    : mine
+      ? "Your chibi"
+      : registrationOpen
+        ? "Create your chibi"
+        : full
+          ? "Space is full"
+          : "Registration unavailable";
+  const createDisabled = !rosterLoaded || (!mine && !registrationOpen);
+  const createTitle = !rosterLoaded
+    ? "Loading visitor chibis…"
+    : mine
+      ? "Open your chibi"
+      : registrationOpen
+        ? "Register a chibi for this browser"
+        : full
+          ? "The space has reached its visitor limit."
+          : "Visitor registration is not configured right now.";
+
+  const handleCreateClick = () => {
+    if (mine) {
+      if (ownPerson) setSelected(ownPerson);
+    } else if (registrationOpen) {
+      setCreator("create");
+    }
+  };
 
   return (
     <div
       className="relative h-full w-full overflow-hidden font-sans"
       style={{
         background:
-          "linear-gradient(180deg, #90959a 0%, #6b7076 45%, #3d4145 100%)",
+          "linear-gradient(180deg, #5a5f66 0%, #353940 45%, #17191d 100%)",
       }}
     >
       <div ref={wrapRef} className="absolute inset-0">
         <canvas
           ref={canvasRef}
-          aria-label={`A large open space with ${PEOPLE.length} characters walking around`}
+          aria-label={`A large open space with ${roster.length} ${
+            roster.length === 1 ? "character" : "characters"
+          } walking around`}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -578,7 +870,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 overflow-hidden"
       >
-        {PEOPLE.map((person) => (
+        {roster.map((person) => (
           <div
             key={person.id}
             ref={(el) => {
@@ -597,56 +889,61 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       )}
 
       {/* Minimal full-screen header */}
-      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-3 p-3 sm:p-5">
-        <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/10 bg-black/45 px-3.5 py-2 backdrop-blur-md">
-          <span
-            className="size-1.5 rounded-full"
-            style={{ backgroundColor: accent }}
-          />
-          <span className="text-[10px] font-medium tracking-[0.24em] text-white/45 uppercase">
-            mdeyOS
-          </span>
-          <span className="text-xs font-medium text-white/85">People</span>
-        </div>
-
-        {onExit && (
+      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-end gap-3 p-3 sm:p-5">
+        <div className="pointer-events-auto flex items-center gap-2">
           <button
             type="button"
-            onClick={onExit}
-            className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3.5 py-2 text-xs text-white/80 backdrop-blur-md transition hover:border-white/30 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60"
+            onClick={handleCreateClick}
+            disabled={createDisabled}
+            title={createTitle}
+            className="flex items-center gap-2 rounded-full border border-white/20 bg-white/90 px-3.5 py-2 text-xs font-semibold text-[#0b0f16] transition hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/10 disabled:text-white/40 disabled:backdrop-blur-md"
           >
-            Exit space
-            <kbd className="rounded border border-white/15 bg-black/30 px-1.5 py-0.5 font-sans text-[10px] text-white/50">
-              Esc
-            </kbd>
+            {createLabel}
           </button>
-        )}
+          {onExit && (
+            <button
+              type="button"
+              onClick={onExit}
+              className="flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3.5 py-2 text-xs text-white/80 backdrop-blur-md transition hover:border-white/30 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60"
+            >
+              Exit space
+              <kbd className="rounded border border-white/15 bg-black/30 px-1.5 py-0.5 font-sans text-[10px] text-white/50">
+                Esc
+              </kbd>
+            </button>
+          )}
+        </div>
       </header>
 
       {/* Hovered character */}
       {hoverPerson && (
-        <div className="pointer-events-none absolute top-16 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/10 bg-black/50 px-3.5 py-1.5 text-xs font-medium text-white backdrop-blur-md sm:top-20">
-          <span>{hoverPerson.name}</span>
-          <span
-            className="tracking-[0.1em]"
-            style={{ color: rarityColor(hoverPerson.rarity) }}
-            aria-label={`${hoverPerson.rarity} star rarity`}
-          >
-            {"★".repeat(hoverPerson.rarity)}
-          </span>
+        <div className="pointer-events-none absolute top-16 left-1/2 z-10 -translate-x-1/2 rounded-full border border-white/10 bg-black/50 px-3.5 py-1.5 text-xs font-medium text-white backdrop-blur-md sm:top-20">
+          {hoverPerson.name}
         </div>
       )}
 
-      {/* Hint */}
-      <div className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full border border-white/10 bg-black/40 px-4 py-1.5 text-[11px] whitespace-nowrap text-white/55 backdrop-blur-md">
-        Drag to orbit · Scroll to zoom · Click a character
-        <span className="hidden sm:inline"> · Grab &amp; throw anyone</span>
-      </div>
-
       {selected &&
+        !creator &&
         typeof document !== "undefined" &&
         createPortal(
-          <PersonProfile person={selected} onClose={() => setSelected(null)} />,
+          <PersonProfile
+            person={selected}
+            onClose={() => setSelected(null)}
+            onEdit={ownSelected ? () => setCreator("edit") : undefined}
+            onRemove={ownSelected ? handleRemoveOwn : undefined}
+          />,
+          document.body,
+        )}
+
+      {creator &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <CharacterCreator
+            mode={creator}
+            initial={creator === "edit" ? mine ?? undefined : undefined}
+            onCancel={() => setCreator(null)}
+            onSaved={handleCreatorSaved}
+          />,
           document.body,
         )}
     </div>

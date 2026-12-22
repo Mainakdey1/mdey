@@ -1,4 +1,7 @@
-// Dummy roster for the People room. Swap for the Neon-backed list later.
+// The People room roster: the host chibi plus visitor chibis loaded from the
+// database at runtime.
+
+import { lookFromSeed, type Look } from "./room/look";
 
 export type Relation =
   | "friend"
@@ -8,7 +11,14 @@ export type Relation =
   | "internet"
   | "other";
 
-export type Rarity = 3 | 4 | 5;
+export const RELATIONS: Relation[] = [
+  "friend",
+  "family",
+  "colleague",
+  "classmate",
+  "internet",
+  "other",
+];
 
 export interface Person {
   id: string;
@@ -16,10 +26,12 @@ export interface Person {
   age: number | null;
   relation: Relation;
   note: string;
-  /** Gacha-style rarity, shown as stars in the character profile. */
-  rarity: Rarity;
   /** Stable seed for the generated look and temperament. */
   seed: number;
+  /** Explicit look for the host and visitor chibis. */
+  look?: Look;
+  /** The site's host: pinned at the centre of the space, not editable. */
+  host?: boolean;
 }
 
 export const RELATION_LABEL: Record<Relation, string> = {
@@ -31,83 +43,30 @@ export const RELATION_LABEL: Record<Relation, string> = {
   other: "Other",
 };
 
-export const RARITY_LABEL: Record<Rarity, string> = {
-  3: "R",
-  4: "SR",
-  5: "SSR",
+/** The look used to render a person (visitor looks are pre-generated). */
+export function lookForPerson(person: Person): Look {
+  return person.look ?? lookFromSeed(person.seed);
+}
+
+export const HOST_ID = "mainak";
+const HOST_SEED = 20495;
+const HOST_LOOK: Look = {
+  ...lookFromSeed(HOST_SEED, "male"),
+  // The host's shirt is always red so he stands out in the centre.
+  outfit: "#e63946",
 };
 
-export const PEOPLE: Person[] = [
-  {
-    id: "ananya",
-    name: "Ananya Rao",
-    age: 24,
-    relation: "classmate",
-    note: "Met in the CS lab. We shipped our first hackathon project at 3am and it never worked again.",
-    rarity: 4,
-    seed: 918273,
-  },
-  {
-    id: "rohan",
-    name: "Rohan Mehta",
-    age: 27,
-    relation: "colleague",
-    note: "Backend engineer on the retrieval team. Reviews my pull requests and my life choices.",
-    rarity: 3,
-    seed: 4712,
-  },
-  {
-    id: "ishita",
-    name: "Ishita Sen",
-    age: 23,
-    relation: "friend",
-    note: "College roommate turned weekend baker. Knows every cafe in Kolkata.",
-    rarity: 5,
-    seed: 62045,
-  },
-  {
-    id: "arjun",
-    name: "Arjun Nair",
-    age: 29,
-    relation: "colleague",
-    note: "Infra lead. Communicates almost entirely in Terraform diffs.",
-    rarity: 3,
-    seed: 88123,
-  },
-  {
-    id: "meera",
-    name: "Meera Iyer",
-    age: 26,
-    relation: "family",
-    note: "Cousin. Sends memes at 2am and expects a full review by morning.",
-    rarity: 4,
-    seed: 303377,
-  },
-  {
-    id: "dev",
-    name: "Dev Patel",
-    age: 25,
-    relation: "internet",
-    note: "Found the blog through a Hacker News thread three years ago and never left.",
-    rarity: 3,
-    seed: 15402,
-  },
-  {
-    id: "tara",
-    name: "Tara Bose",
-    age: 22,
-    relation: "classmate",
-    note: "Design partner on every side project I have ever abandoned halfway through.",
-    rarity: 5,
-    seed: 559001,
-  },
-  {
-    id: "kabir",
-    name: "Kabir Sharma",
-    age: 31,
-    relation: "friend",
-    note: "Met at a Bengaluru meetup. Argues about databases for sport.",
-    rarity: 4,
-    seed: 77721,
-  },
-];
+/** Mainak's permanent chibi: anchored at the centre and never editable. */
+export const HOST: Person = {
+  id: HOST_ID,
+  name: "Mainak Dey",
+  age: null,
+  relation: "other",
+  note: "The guy whose site this is. Applied AI engineer in Bengaluru, building RAG pipelines and retro desktops.",
+  seed: HOST_SEED,
+  look: HOST_LOOK,
+  host: true,
+};
+
+/** Permanent cast baked into the space. Visitors come from the database. */
+export const PEOPLE: Person[] = [HOST];

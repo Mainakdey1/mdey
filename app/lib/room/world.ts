@@ -7,11 +7,10 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { Reflector } from "three/examples/jsm/objects/Reflector.js";
 import {
   buildCharacter,
-  rarityColor,
   SHARED_GEOMETRIES,
   type CharacterRig,
-  type Look,
 } from "./character";
+import type { Look } from "./look";
 
 export interface WorldPalette {
   backdropTop: string;
@@ -44,17 +43,17 @@ export interface WorldPalette {
 }
 
 export const LIGHT_PALETTE: WorldPalette = {
-  backdropTop: "#90959a",
-  backdropMid: "#6b7076",
-  backdropBottom: "#3d4145",
-  fog: "#6b7076",
+  backdropTop: "#5a5f66",
+  backdropMid: "#353940",
+  backdropBottom: "#17191d",
+  fog: "#353940",
   fogNear: 55,
   fogFar: 130,
-  floorBase: "#6d7278",
+  floorBase: "#3a3e45",
   mirror: "#ffffff",
-  reflectivity: 0.5,
-  gridColor: "#34383d",
-  gridOpacity: 0.42,
+  reflectivity: 0.46,
+  gridColor: "#14171b",
+  gridOpacity: 0.5,
   gridStart: 14,
   gridEnd: 30,
   fadeStart: 30,
@@ -78,12 +77,25 @@ export interface World {
   width: number;
   height: number;
   addCharacter(id: string, look: Look): CharacterRig;
+  /** Remove a character (and their shadow) from the scene and free its resources. */
+  removeCharacter(id: string): void;
   placeHover(x: number, y: number, visible: boolean): void;
   /** Keep a character's ground shadow under them (and smaller when airborne). */
   placeShadow(id: string, x: number, z: number, height: number): void;
   resize(width: number, height: number): void;
   render(): void;
   dispose(): void;
+}
+
+/** Dispose a character rig's own materials and non-shared geometries. */
+function disposeRigGroup(group: THREE.Group) {
+  group.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    if (!SHARED_GEOMETRIES.has(object.geometry)) object.geometry.dispose();
+    const material = object.material;
+    if (Array.isArray(material)) material.forEach((item) => item.dispose());
+    else material.dispose();
+  });
 }
 
 /** Vertical grey gradient rendered behind the scene (and seen in the floor). */
@@ -190,6 +202,290 @@ const FLOOR_SHADER = {
     }
   `,
 };
+
+/**
+ * Retro espresso machine, built from simple primitives so it matches the
+ * chibi toy-box look. Local origin is at floor level, front faces +Z.
+ */
+function buildCoffeeMachine(): THREE.Group {
+  const group = new THREE.Group();
+
+  const cream = new THREE.MeshStandardMaterial({
+    color: "#e7decf",
+    roughness: 0.55,
+    metalness: 0.08,
+  });
+  const red = new THREE.MeshStandardMaterial({
+    color: "#b23a34",
+    roughness: 0.42,
+    metalness: 0.16,
+  });
+  const chrome = new THREE.MeshStandardMaterial({
+    color: "#d5dbe1",
+    roughness: 0.22,
+    metalness: 0.9,
+  });
+  const steel = new THREE.MeshStandardMaterial({
+    color: "#9aa3ab",
+    roughness: 0.34,
+    metalness: 0.82,
+  });
+  const dark = new THREE.MeshStandardMaterial({
+    color: "#23282e",
+    roughness: 0.5,
+    metalness: 0.35,
+  });
+  const cup = new THREE.MeshStandardMaterial({
+    color: "#f7f3ea",
+    roughness: 0.35,
+    metalness: 0.02,
+  });
+  const coffee = new THREE.MeshStandardMaterial({
+    color: "#3a2215",
+    roughness: 0.6,
+    metalness: 0.04,
+  });
+  const bean = new THREE.MeshStandardMaterial({
+    color: "#5a341c",
+    roughness: 0.72,
+    metalness: 0.04,
+  });
+  const glass = new THREE.MeshStandardMaterial({
+    color: "#d8ecf3",
+    roughness: 0.12,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0.34,
+    depthWrite: false,
+  });
+  const green = new THREE.MeshStandardMaterial({
+    color: "#7dffb0",
+    roughness: 0.4,
+    metalness: 0.1,
+    emissive: new THREE.Color("#3bd67a"),
+    emissiveIntensity: 1.4,
+  });
+
+  const part = (
+    geometry: THREE.BufferGeometry,
+    material: THREE.Material,
+    x: number,
+    y: number,
+    z: number,
+    rotation?: [number, number, number],
+  ) => {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(x, y, z);
+    if (rotation) mesh.rotation.set(...rotation);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    return mesh;
+  };
+
+  // Kick plate and lower cabinet with a red drawer and chrome handle.
+  part(new THREE.BoxGeometry(1.94, 0.1, 1.16), dark, 0, 0.05, 0);
+  part(new THREE.BoxGeometry(1.86, 0.86, 1.08), cream, 0, 0.53, -0.02);
+  part(new THREE.BoxGeometry(1.56, 0.52, 0.05), red, 0, 0.55, 0.535);
+  part(new THREE.BoxGeometry(0.56, 0.07, 0.07), chrome, 0, 0.55, 0.6);
+  part(new THREE.BoxGeometry(1.6, 0.035, 0.025), chrome, 0, 0.16, 0.545);
+
+  // Steel countertop with a slotted drip tray at the front.
+  part(new THREE.BoxGeometry(1.98, 0.09, 1.3), steel, 0, 0.985, 0.03);
+  part(new THREE.BoxGeometry(1.28, 0.025, 0.4), dark, 0, 1.04, 0.44);
+  for (let i = -3; i <= 3; i += 1) {
+    part(new THREE.BoxGeometry(0.025, 0.035, 0.4), steel, i * 0.17, 1.05, 0.44);
+  }
+
+  // Upper housing, chrome trim and the red front panel.
+  part(new THREE.BoxGeometry(1.9, 1.0, 0.82), cream, 0, 1.53, -0.2);
+  part(new THREE.BoxGeometry(1.95, 0.09, 0.86), chrome, 0, 1.06, -0.2);
+  part(new THREE.BoxGeometry(1.34, 0.58, 0.06), red, 0, 1.6, 0.23);
+  part(new THREE.BoxGeometry(1.42, 0.06, 0.08), chrome, 0, 1.92, 0.22);
+  part(new THREE.BoxGeometry(1.42, 0.06, 0.08), chrome, 0, 1.28, 0.22);
+
+  // Pressure gauge and status light on the right of the front panel.
+  part(
+    new THREE.CylinderGeometry(0.16, 0.16, 0.06, 24),
+    chrome,
+    0.46,
+    1.68,
+    0.28,
+    [Math.PI / 2, 0, 0],
+  );
+  part(
+    new THREE.CylinderGeometry(0.115, 0.115, 0.03, 24),
+    cup,
+    0.46,
+    1.68,
+    0.31,
+    [Math.PI / 2, 0, 0],
+  );
+  part(new THREE.BoxGeometry(0.022, 0.09, 0.02), dark, 0.48, 1.71, 0.33, [
+    0,
+    0,
+    -0.55,
+  ]);
+  part(new THREE.SphereGeometry(0.04, 12, 12), green, 0.72, 1.4, 0.27);
+
+  // Vents and a tiny coffee-bean badge on the left of the front panel.
+  for (let i = 0; i < 3; i += 1) {
+    part(
+      new THREE.BoxGeometry(0.26, 0.035, 0.03),
+      dark,
+      -0.48,
+      1.42 + i * 0.1,
+      0.265,
+    );
+  }
+  const beanA = part(
+    new THREE.SphereGeometry(0.085, 12, 12),
+    bean,
+    -0.45,
+    1.79,
+    0.27,
+    [0, 0, 0.5],
+  );
+  beanA.scale.set(1, 1.35, 0.5);
+  const beanB = part(
+    new THREE.SphereGeometry(0.085, 12, 12),
+    bean,
+    -0.31,
+    1.83,
+    0.27,
+    [0, 0, -0.45],
+  );
+  beanB.scale.set(1, 1.35, 0.5);
+
+  // Group head, portafilter and twin spouts over the drip tray.
+  part(
+    new THREE.CylinderGeometry(0.24, 0.24, 0.14, 24),
+    chrome,
+    0,
+    1.67,
+    0.42,
+  );
+  part(
+    new THREE.CylinderGeometry(0.2, 0.22, 0.22, 24),
+    chrome,
+    0,
+    1.53,
+    0.42,
+  );
+  part(
+    new THREE.CylinderGeometry(0.2, 0.16, 0.1, 24),
+    dark,
+    0,
+    1.38,
+    0.42,
+  );
+  part(new THREE.BoxGeometry(0.09, 0.08, 0.62), dark, 0, 1.36, 0.74);
+  part(
+    new THREE.CylinderGeometry(0.025, 0.025, 0.1, 10),
+    chrome,
+    -0.065,
+    1.28,
+    0.42,
+  );
+  part(
+    new THREE.CylinderGeometry(0.025, 0.025, 0.1, 10),
+    chrome,
+    0.065,
+    1.28,
+    0.42,
+  );
+
+  // Steam wand hanging off the left side of the group head.
+  part(
+    new THREE.CylinderGeometry(0.03, 0.03, 0.6, 12),
+    chrome,
+    -0.82,
+    1.45,
+    0.36,
+    [0, 0, 0.5],
+  );
+  part(
+    new THREE.CylinderGeometry(0.035, 0.02, 0.1, 12),
+    chrome,
+    -0.68,
+    1.14,
+    0.36,
+  );
+
+  // Fresh cups waiting on the tray.
+  const addCup = (x: number, z: number, scale = 1) => {
+    const cupY = 1.07 + 0.08 * scale;
+    part(
+      new THREE.CylinderGeometry(0.11 * scale, 0.085 * scale, 0.16 * scale, 20),
+      cup,
+      x,
+      cupY,
+      z,
+    );
+    part(
+      new THREE.CylinderGeometry(0.093 * scale, 0.093 * scale, 0.014, 20),
+      coffee,
+      x,
+      cupY + 0.08 * scale - 0.004,
+      z,
+    );
+    part(
+      new THREE.TorusGeometry(0.055 * scale, 0.018 * scale, 8, 16, Math.PI * 1.4),
+      cup,
+      x + 0.125 * scale,
+      cupY,
+      z,
+      [0, 0, -Math.PI * 0.7],
+    );
+  };
+  addCup(0, 0.42);
+  addCup(-0.66, 0.42, 0.88);
+  addCup(0.68, 0.36, 0.88);
+
+  // Cup-warmer tray on top.
+  part(new THREE.BoxGeometry(1.86, 0.06, 0.82), chrome, 0, 2.06, -0.2);
+
+  // Bean hopper on the top left: glass cylinder over a bed of beans.
+  part(
+    new THREE.CylinderGeometry(0.27, 0.23, 0.34, 20),
+    bean,
+    -0.48,
+    2.3,
+    -0.22,
+  );
+  const hopper = part(
+    new THREE.CylinderGeometry(0.31, 0.27, 0.56, 24),
+    glass,
+    -0.48,
+    2.38,
+    -0.22,
+  );
+  hopper.renderOrder = 2;
+  part(
+    new THREE.CylinderGeometry(0.34, 0.34, 0.06, 24),
+    chrome,
+    -0.48,
+    2.69,
+    -0.22,
+  );
+  part(new THREE.SphereGeometry(0.06, 12, 12), dark, -0.48, 2.75, -0.22);
+
+  // Stacks of cups warming on the top right.
+  const stackCup = (x: number, y: number, z: number) => {
+    part(
+      new THREE.CylinderGeometry(0.1, 0.08, 0.15, 18),
+      cup,
+      x,
+      y,
+      z,
+    );
+  };
+  stackCup(0.42, 2.17, -0.1);
+  stackCup(0.42, 2.31, -0.1);
+  stackCup(0.68, 2.17, -0.16);
+
+  return group;
+}
 
 export function createWorld(canvas: HTMLCanvasElement): World {
   const renderer = new THREE.WebGLRenderer({
@@ -323,6 +619,12 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   floorUniforms.fadeStart.value = LIGHT_PALETTE.fadeStart;
   floorUniforms.fadeEnd.value = LIGHT_PALETTE.fadeEnd;
 
+  // A retro espresso machine sits just outside the walking ring on the left.
+  const coffeeMachine = buildCoffeeMachine();
+  coffeeMachine.position.set(-11.2, 0, -5.2);
+  coffeeMachine.rotation.y = 0.42;
+  scene.add(coffeeMachine);
+
   const characters = new Map<string, CharacterRig>();
   const shadows = new Map<string, THREE.Mesh>();
   const characterGroups: THREE.Group[] = [];
@@ -352,6 +654,22 @@ export function createWorld(canvas: HTMLCanvasElement): World {
       shadows.set(id, shadow);
       characterGroups.push(rig.group);
       return rig;
+    },
+
+    removeCharacter(id) {
+      const rig = characters.get(id);
+      if (rig) {
+        scene.remove(rig.group);
+        disposeRigGroup(rig.group);
+        characters.delete(id);
+        const index = characterGroups.indexOf(rig.group);
+        if (index !== -1) characterGroups.splice(index, 1);
+      }
+      const shadow = shadows.get(id);
+      if (shadow) {
+        scene.remove(shadow);
+        shadows.delete(id);
+      }
     },
 
     placeHover(x, y, visible) {
@@ -437,6 +755,8 @@ export function createWorld(canvas: HTMLCanvasElement): World {
 
 export interface Portrait {
   resize(width: number, height: number): void;
+  /** Swap the previewed character without recreating the WebGL context. */
+  setLook(look: Look): void;
   render(dt: number): void;
   dispose(): void;
 }
@@ -459,8 +779,6 @@ export function createPortrait(
   camera.position.set(0, 1.6, 5.1);
   camera.lookAt(0, 0.98, 0);
 
-  const rarity = rarityColor(look.rarity);
-
   scene.add(
     new THREE.HemisphereLight("#ffffff", "#555555", 1.3),
   );
@@ -477,14 +795,20 @@ export function createPortrait(
   key.shadow.camera.bottom = -3;
   scene.add(key);
 
-  const rim = new THREE.DirectionalLight(rarity, 1.2);
+  // The rim light picks up the character's outfit colour.
+  const rim = new THREE.DirectionalLight(look.outfit, 1.2);
   rim.position.set(-3, 2.4, -3);
   scene.add(rim);
 
-  const rig = buildCharacter(look);
-  rig.leftArm.rotation.z = 0.16;
-  rig.rightArm.rotation.z = -0.16;
-  scene.add(rig.group);
+  const mountRig = (nextLook: Look): CharacterRig => {
+    const next = buildCharacter(nextLook);
+    next.leftArm.rotation.z = 0.16;
+    next.rightArm.rotation.z = -0.16;
+    scene.add(next.group);
+    return next;
+  };
+  let currentLook = look;
+  let rig = mountRig(look);
 
   const disc = new THREE.Mesh(
     new THREE.CircleGeometry(0.95, 48),
@@ -506,6 +830,14 @@ export function createPortrait(
       renderer.setSize(width, height, false);
       camera.aspect = width / Math.max(1, height);
       camera.updateProjectionMatrix();
+    },
+    setLook(nextLook) {
+      if (nextLook === currentLook) return;
+      currentLook = nextLook;
+      scene.remove(rig.group);
+      disposeRigGroup(rig.group);
+      rig = mountRig(nextLook);
+      rim.color.set(nextLook.outfit);
     },
     render(dt) {
       angle += dt * 0.5;

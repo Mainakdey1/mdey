@@ -18,6 +18,14 @@ export const GENERIC_LINES: string[] = [
   "brb getting a drink",
 ];
 
+export const HOST_LINES: string[] = [
+  "welcome to my corner of the web",
+  "thanks for stopping by",
+  "grab a chibi and stay a while",
+  "built this with three.js and coffee",
+  "glad you found the place",
+];
+
 export const RELATION_LINES: Record<Relation, string[]> = {
   friend: [
     "still owe you a coffee",
@@ -52,7 +60,14 @@ export const RELATION_LINES: Record<Relation, string[]> = {
   other: ["hey stranger", "small internet, huh"],
 };
 
-export function pickLine(relation: Relation, rand: () => number = Math.random) {
+export function pickLine(
+  relation: Relation,
+  rand: () => number = Math.random,
+  host = false,
+) {
+  if (host) {
+    return HOST_LINES[Math.floor(rand() * HOST_LINES.length)];
+  }
   // Mostly generic chatter, occasionally something relation-specific.
   const source =
     rand() < 0.45 ? RELATION_LINES[relation] : GENERIC_LINES;

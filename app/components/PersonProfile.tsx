@@ -1,19 +1,34 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-import { RARITY_LABEL, RELATION_LABEL, type Person } from "../lib/people";
-import { lookFromSeed, rarityColor } from "../lib/room/character";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { RELATION_LABEL, lookForPerson, type Person } from "../lib/people";
 import { createPortrait, type Portrait } from "../lib/room/world";
 
 interface PersonProfileProps {
   person: Person;
   onClose: () => void;
+  /** Present only when this is the visitor's own chibi. */
+  onEdit?: () => void;
+  /** Present only when this is the visitor's own chibi. */
+  onRemove?: () => Promise<void>;
 }
 
 /** Full-screen profile shown when a character is clicked in the space. */
-export default function PersonProfile({ person, onClose }: PersonProfileProps) {
+export default function PersonProfile({
+  person,
+  onClose,
+  onEdit,
+  onRemove,
+}: PersonProfileProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+
+  const look = useMemo(() => lookForPerson(person), [person]);
+  const accent = look.outfit;
+  const isOwn = Boolean(onEdit || onRemove);
 
   // Esc closes the profile.
   useEffect(() => {
@@ -35,10 +50,7 @@ export default function PersonProfile({ person, onClose }: PersonProfileProps) {
 
     let portrait: Portrait;
     try {
-      portrait = createPortrait(
-        canvas,
-        lookFromSeed(person.seed, person.rarity),
-      );
+      portrait = createPortrait(canvas, look);
     } catch {
       return;
     }
@@ -69,9 +81,22 @@ export default function PersonProfile({ person, onClose }: PersonProfileProps) {
       observer.disconnect();
       portrait.dispose();
     };
-  }, [person.seed, person.rarity]);
+  }, [look]);
 
-  const accent = rarityColor(person.rarity);
+  const handleRemove = async () => {
+    if (!onRemove) return;
+    setRemoving(true);
+    setRemoveError(null);
+    try {
+      await onRemove();
+    } catch (error) {
+      setRemoveError(
+        error instanceof Error ? error.message : "Couldn't remove your chibi.",
+      );
+      setRemoving(false);
+      setConfirming(false);
+    }
+  };
 
   return (
     <div
@@ -127,40 +152,86 @@ export default function PersonProfile({ person, onClose }: PersonProfileProps) {
                 color: accent,
               }}
             >
-              {RELATION_LABEL[person.relation]}
+              {person.host ? "Host" : RELATION_LABEL[person.relation]}
             </span>
-            <span className="inline-flex items-center rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] font-semibold tracking-[0.2em] text-white/70 uppercase">
-              {RARITY_LABEL[person.rarity]}
-            </span>
+            {isOwn && (
+              <span className="inline-flex items-center rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] font-semibold tracking-[0.2em] text-white/70 uppercase">
+                Your chibi
+              </span>
+            )}
           </div>
 
           <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:mt-5 sm:text-6xl">
             {person.name}
           </h1>
 
-          <div
-            className="mt-4 flex items-center justify-center gap-1.5 text-2xl sm:justify-start"
-            aria-label={`${person.rarity} out of 5 stars`}
-          >
-            {[1, 2, 3, 4, 5].map((n) => (
-              <span
-                key={n}
-                aria-hidden="true"
-                style={n <= person.rarity ? { color: accent } : undefined}
-                className={n <= person.rarity ? "" : "text-white/15"}
-              >
-                ★
-              </span>
-            ))}
-          </div>
-
           {person.age !== null && (
             <p className="mt-3 text-sm text-white/45">{person.age} years old</p>
           )}
 
-          <p className="mt-5 text-lg leading-relaxed text-white/75 sm:mt-7 sm:text-xl">
-            {person.note}
-          </p>
+          {person.note ? (
+            <p className="mt-5 text-lg leading-relaxed text-white/75 sm:mt-7 sm:text-xl">
+              {person.note}
+            </p>
+          ) : (
+            <p className="mt-5 text-lg leading-relaxed text-white/35 italic sm:mt-7 sm:text-xl">
+              No fun fact shared yet.
+            </p>
+          )}
+
+          {isOwn && (
+            <div className="mt-7 flex flex-col items-center gap-3 sm:items-start">
+              {!confirming ? (
+                <div className="flex flex-wrap items-center justify-center gap-3 sm:justify-start">
+                  {onEdit && (
+                    <button
+                      type="button"
+                      onClick={onEdit}
+                      className="rounded-full border border-white/20 bg-white/10 px-5 py-2.5 text-sm font-medium text-white transition hover:border-white/35 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60"
+                    >
+                      Edit chibi
+                    </button>
+                  )}
+                  {onRemove && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirming(true)}
+                      className="rounded-full border border-rose-300/25 px-5 py-2.5 text-sm font-medium text-rose-100/80 transition hover:border-rose-300/50 hover:bg-rose-500/15 hover:text-rose-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-200/60"
+                    >
+                      Remove chibi
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-center gap-3 sm:justify-start">
+                  <span className="text-sm text-white/65">
+                    Remove your chibi from the space?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleRemove}
+                    disabled={removing}
+                    className="rounded-full border border-rose-400/50 bg-rose-500/25 px-5 py-2 text-sm font-medium text-rose-50 transition hover:bg-rose-500/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-200/60 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {removing ? "Removing…" : "Yes, remove"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirming(false)}
+                    disabled={removing}
+                    className="rounded-full border border-white/15 px-5 py-2 text-sm text-white/75 transition hover:border-white/30 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+              {removeError && (
+                <p role="alert" className="text-sm text-rose-200">
+                  {removeError}
+                </p>
+              )}
+            </div>
+          )}
         </div>
       </main>
 

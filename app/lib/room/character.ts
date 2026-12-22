@@ -1,88 +1,13 @@
 // Procedural chibi characters with a gacha-lobby feel. Everything is built
 // from a handful of shared primitives, so a seed always produces the same
-// little person: pastel hair, fantasy outfit, and a rarity-coloured aura.
+// little person: pastel hair, fantasy outfit, and a bright rim light.
 
 import * as THREE from "three";
 import { ConvexGeometry } from "three/examples/jsm/geometries/ConvexGeometry.js";
 import type { SupportPoint } from "./metrics";
+import type { Look } from "./look";
 
-export interface Look {
-  skin: string;
-  hair: string;
-  outfit: string;
-  accent: string;
-  pants: string;
-  shoe: string;
-  eye: string;
-  hairStyle: number;
-  accessory: number;
-  cape: boolean;
-  rarity: number;
-}
-
-export function rarityColor(rarity: number) {
-  if (rarity >= 5) return "#ffcf5c";
-  if (rarity === 4) return "#b98cff";
-  return "#6fb6ff";
-}
-
-const SKIN = ["#ffdcc0", "#f2c39b", "#dda275", "#c28455", "#9c6339", "#74452a"];
-const HAIR = [
-  "#ff8fb1",
-  "#c79bff",
-  "#8fe3d0",
-  "#7cc7ff",
-  "#ffd166",
-  "#ff9f68",
-  "#f4f1ea",
-  "#b06a4a",
-  "#5a4a7a",
-  "#2b2b3a",
-];
-const OUTFIT = [
-  "#7b6cff",
-  "#ff6f91",
-  "#2ec4b6",
-  "#ffb703",
-  "#b388ff",
-  "#4cc9f0",
-  "#f72585",
-  "#5f7161",
-];
-const ACCENT = ["#ffe08a", "#ffffff", "#ffd6e8", "#c8fff0", "#ffc6a8", "#d8ccff"];
-const PANTS = ["#2b3550", "#3d2f4f", "#26343a", "#4a3a2f", "#2f2f45"];
-const SHOE = ["#241f2e", "#3b2b1e", "#2a3340", "#4a3a4a"];
-const EYE = ["#7a4dff", "#2ec4b6", "#ff5d8f", "#4cc9f0", "#ffb703", "#9b5de5"];
-
-function rng(seed: number) {
-  let s = seed >>> 0 || 1;
-  return () => {
-    s ^= s << 13;
-    s >>>= 0;
-    s ^= s >> 17;
-    s ^= s << 5;
-    s >>>= 0;
-    return s / 4294967296;
-  };
-}
-
-export function lookFromSeed(seed: number, rarity = 4): Look {
-  const rand = rng(seed);
-  const pick = <T,>(items: T[]) => items[Math.floor(rand() * items.length)];
-  return {
-    skin: pick(SKIN),
-    hair: pick(HAIR),
-    outfit: pick(OUTFIT),
-    accent: pick(ACCENT),
-    pants: pick(PANTS),
-    shoe: pick(SHOE),
-    eye: pick(EYE),
-    hairStyle: Math.floor(rand() * 7),
-    accessory: Math.floor(rand() * 7),
-    cape: rand() < 0.45,
-    rarity,
-  };
-}
+export type { Look } from "./look";
 
 export interface CharacterRig {
   group: THREE.Group;

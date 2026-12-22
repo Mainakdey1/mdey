@@ -2,8 +2,8 @@
 // each other, stop, and chat with whoever happens to be nearby. They can also
 // be grabbed, thrown across the floor, and walk back to where they stood.
 
-import type { Person } from "../people";
-import { lookFromSeed, supportPointsForLook } from "./character";
+import { lookForPerson, type Person } from "../people";
+import { supportPointsForLook } from "./character";
 import { pickLine } from "./lines";
 import { CHARACTER_PIVOT_Y, type SupportPoint } from "./metrics";
 import {
@@ -78,17 +78,32 @@ export interface Agent {
   chaseAngle: number;
   /** Set while held, thrown or returning; null during normal wandering. */
   flight: Flight | null;
+  /** True on frames where a walker actually advanced (drives the walk cycle). */
+  moving: boolean;
+  /** Seconds this walker has been unable to make progress. */
+  blocked: number;
+  /** True while dropping into the space; can't be grabbed or chatted with. */
+  entering: boolean;
   /** Convex hull of this character's mesh in every animated pose. */
   support: readonly SupportPoint[];
 }
 
 /** How close two people must be before they strike up a conversation. */
-const CHAT_RANGE = 1.4;
+const CHAT_RANGE = 1.75;
 /** Personal space, in metres. */
-const SEPARATION = 0.75;
+const SEPARATION = 1.15;
 const BUBBLE_TIME = 2.6;
 /** Distance a chaser stops at, measured from the person they want to talk to. */
-const APPROACH_DISTANCE = 1.05;
+const APPROACH_DISTANCE = 1.3;
+/** Minimum gap between characters when they first spawn. */
+const SPAWN_SPACING = 2;
+const NEAR_SPAWN_SPACING = 1.5;
+/** A walker blocked by someone else for this long gives up and re-plans. */
+const BLOCKED_GIVE_UP = 0.35;
+/** Steering angles (radians) tried when a walker's straight step is blocked. */
+const STEER_OFFSETS = [0, 0.45, -0.45, 0.9, -0.9, 1.35, -1.35];
+/** Chance a wandering chibi heads over to chat with the host when free. */
+const HOST_PULL = 0.34;
 
 /** Characters can be thrown outside the walking ring, but not off the floor. */
 const FLIGHT_LIMIT = 20;
@@ -106,7 +121,99 @@ function isCrowd(agent: Agent) {
 
 /** True while a character can be hovered, clicked or grabbed. */
 export function canGrab(agent: Agent) {
-  return isCrowd(agent) || agent.state === "returning";
+  return (
+    !agent.entering && (isCrowd(agent) || agent.state === "returning")
+  );
+}
+
+function nearestAgentDistance(agents: Agent[], x: number, y: number) {
+  let nearest = Infinity;
+  for (const other of agents) {
+    const distance = Math.hypot(other.x - x, other.y - y);
+    if (distance < nearest) nearest = distance;
+  }
+  return nearest;
+}
+
+function pickSpawnPoint(
+  agents: Agent[],
+  rand: () => number,
+  near?: { x: number; y: number },
+) {
+  // Newcomers try to appear close to a preferred spot (e.g. the front of the
+  // crowd) without landing on top of someone else.
+  if (near) {
+    let best: { x: number; y: number } | null = null;
+    let bestScore = -1;
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      const radius = attempt < 24 ? 1.1 : 3;
+      const theta = rand() * Math.PI * 2;
+      const r = Math.sqrt(rand()) * radius;
+      const x = near.x + Math.cos(theta) * r;
+      const y = near.y + Math.sin(theta) * r;
+      if (!isWalkable(x, y)) continue;
+      const score = nearestAgentDistance(agents, x, y);
+      if (score > bestScore) {
+        best = { x, y };
+        bestScore = score;
+      }
+      if (score >= NEAR_SPAWN_SPACING) return { x, y };
+    }
+    if (best && bestScore >= 1) return best;
+  }
+
+  // Spread the cast across the whole floor, keeping a clear gap between
+  // everyone. If the space is nearly full, fall back to the roomiest spot.
+  let best: { x: number; y: number } | null = null;
+  let bestScore = -1;
+  for (let attempt = 0; attempt < 140; attempt += 1) {
+    const radius = Math.sqrt(rand()) * (WALK_RADIUS - 1.2);
+    const theta = rand() * Math.PI * 2;
+    const x = Math.cos(theta) * radius;
+    const y = Math.sin(theta) * radius;
+    if (!isWalkable(x, y)) continue;
+    const score = nearestAgentDistance(agents, x, y);
+    if (score > bestScore) {
+      best = { x, y };
+      bestScore = score;
+    }
+    if (score >= SPAWN_SPACING) return { x, y };
+  }
+  return best ?? { x: 0, y: 0 };
+}
+
+function makeAgent(
+  person: Person,
+  agents: Agent[],
+  rand: () => number,
+  near?: { x: number; y: number },
+): Agent {
+  const { x, y } = person.host
+    ? { x: 0, y: 0 }
+    : pickSpawnPoint(agents, rand, near);
+  return {
+    person,
+    x,
+    y,
+    tx: x,
+    ty: y,
+    speed: 1.25 + rand() * 0.55,
+    state: "idle",
+    timer: 0.3 + rand() * 1.8,
+    // Start facing the camera so the first impression is a row of faces.
+    angle: 0,
+    animT: 0,
+    bubble: null,
+    bubbleCooldown: rand() * 2.5,
+    partner: null,
+    chase: null,
+    chaseAngle: 0,
+    flight: null,
+    moving: false,
+    blocked: 0,
+    entering: false,
+    support: supportPointsForLook(lookForPerson(person)),
+  };
 }
 
 export function createAgents(
@@ -114,48 +221,47 @@ export function createAgents(
   rand: () => number = Math.random,
 ): Agent[] {
   const agents: Agent[] = [];
-
   for (const person of people) {
-    let x = 0;
-    let y = 0;
-    for (let attempt = 0; attempt < 80; attempt += 1) {
-      const radius = Math.sqrt(rand()) * (WALK_RADIUS - 2.2);
-      const theta = rand() * Math.PI * 2;
-      const cx = Math.cos(theta) * radius;
-      const cy = Math.sin(theta) * radius;
-      if (agents.some((other) => Math.hypot(other.x - cx, other.y - cy) < 1.3)) {
-        continue;
-      }
-      x = cx;
-      y = cy;
-      break;
-    }
+    agents.push(makeAgent(person, agents, rand));
+  }
+  return agents;
+}
 
-    agents.push({
-      person,
-      x,
-      y,
-      tx: x,
-      ty: y,
-      speed: 1.25 + rand() * 0.55,
-      state: "idle",
-      timer: 0.3 + rand() * 1.8,
-      // Start facing the camera so the first impression is a row of faces.
-      angle: 0,
-      animT: 0,
-      bubble: null,
-      bubbleCooldown: rand() * 2.5,
-      partner: null,
-      chase: null,
-      chaseAngle: 0,
-      flight: null,
-      support: supportPointsForLook(
-        lookFromSeed(person.seed, person.rarity),
-      ),
-    });
+/** Add a single character to the live crowd (e.g. a freshly registered chibi). */
+export function spawnAgent(
+  agents: Agent[],
+  person: Person,
+  rand: () => number = Math.random,
+  near?: { x: number; y: number },
+): Agent {
+  const agent = makeAgent(person, agents, rand, near);
+  agents.push(agent);
+  return agent;
+}
+
+/**
+ * Remove a character from the crowd, ending any conversation they were in and
+ * stopping anyone who was following them. Returns the removed person, if any.
+ */
+export function removeAgent(agents: Agent[], id: string): Person | null {
+  const index = agents.findIndex((agent) => agent.person.id === id);
+  if (index === -1) return null;
+  const [removed] = agents.splice(index, 1);
+
+  const partner = removed.partner;
+  if (partner) {
+    partner.partner = null;
+    partner.state = "idle";
+    partner.chase = null;
+    partner.bubble = null;
+    partner.timer = 0.5 + Math.random() * 0.9;
+    partner.bubbleCooldown = Math.max(partner.bubbleCooldown, 1.5);
+  }
+  for (const other of agents) {
+    if (other.chase === removed) other.chase = null;
   }
 
-  return agents;
+  return removed.person;
 }
 
 /**
@@ -260,30 +366,111 @@ interface WalkTarget {
   chaseAngle: number;
 }
 
+/** Pick a free spot around `other` to stand at while chatting. */
+function pickSpotAround(
+  agent: Agent,
+  other: Agent,
+  agents: Agent[],
+  rand: () => number,
+): { x: number; y: number; angle: number } | null {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const angle = rand() * Math.PI * 2;
+    const x = other.x + Math.cos(angle) * APPROACH_DISTANCE;
+    const y = other.y + Math.sin(angle) * APPROACH_DISTANCE;
+    if (!isWalkable(x, y)) continue;
+    if (!segmentWalkable(agent.x, agent.y, x, y)) continue;
+    if (Math.hypot(x - agent.x, y - agent.y) < 1.2) continue;
+    // Don't park on top of a bystander.
+    if (
+      agents.some(
+        (bystander) =>
+          bystander !== agent &&
+          bystander !== other &&
+          Math.hypot(bystander.x - x, bystander.y - y) < SEPARATION,
+      )
+    ) {
+      continue;
+    }
+    return { x, y, angle };
+  }
+  return null;
+}
+
+/** Send a chibi over to talk to the host if he's free and not occupied. */
+function pickHostTarget(
+  agent: Agent,
+  agents: Agent[],
+  rand: () => number,
+): WalkTarget | null {
+  if (agent.person.host) return null;
+  if (agent.bubbleCooldown > 0.3) return null;
+  const host = agents.find((other) => other.person.host);
+  if (!host || host === agent) return null;
+  if (host.entering) return null;
+  if (host.state !== "idle" || host.partner || host.bubbleCooldown > 1) {
+    return null;
+  }
+  // Only one visitor walks up to the host at a time, so he isn't swarmed.
+  if (agents.some((other) => other !== agent && other.chase === host)) {
+    return null;
+  }
+  // Approach from the sides so the host stays visible and clickable from the
+  // default camera instead of being hidden behind whoever he's chatting with.
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const angle = rand() * Math.PI * 2;
+    if (Math.abs(Math.cos(angle)) < 0.55) continue;
+    const x = host.x + Math.cos(angle) * APPROACH_DISTANCE;
+    const y = host.y + Math.sin(angle) * APPROACH_DISTANCE;
+    if (!isWalkable(x, y)) continue;
+    if (!segmentWalkable(agent.x, agent.y, x, y)) continue;
+    if (Math.hypot(x - agent.x, y - agent.y) < 1.2) continue;
+    if (
+      agents.some(
+        (bystander) =>
+          bystander !== agent &&
+          bystander !== host &&
+          Math.hypot(bystander.x - x, bystander.y - y) < SEPARATION,
+      )
+    ) {
+      continue;
+    }
+    return { x, y, chase: host, chaseAngle: angle };
+  }
+  return null;
+}
+
 function pickTarget(
   agent: Agent,
   agents: Agent[],
   rand: () => number,
 ): WalkTarget | null {
+  // Often drift toward the host so he always has someone to talk to.
+  if (rand() < HOST_PULL) {
+    const hostTarget = pickHostTarget(agent, agents, rand);
+    if (hostTarget) return hostTarget;
+  }
+
   // Half the time, drift toward someone else in the space so that
   // conversations happen without any pre-arranged pairing.
   if (rand() < 0.5) {
     const others = agents.filter(
       (other) =>
         other !== agent &&
+        !other.person.host &&
+        !other.entering &&
         (other.state === "idle" || other.state === "walk") &&
         other.partner === null,
     );
     if (others.length > 0) {
       const other = others[Math.floor(rand() * others.length)];
-      for (let attempt = 0; attempt < 8; attempt += 1) {
-        const angle = rand() * Math.PI * 2;
-        const x = other.x + Math.cos(angle) * APPROACH_DISTANCE;
-        const y = other.y + Math.sin(angle) * APPROACH_DISTANCE;
-        if (!isWalkable(x, y)) continue;
-        if (!segmentWalkable(agent.x, agent.y, x, y)) continue;
-        if (Math.hypot(x - agent.x, y - agent.y) < 0.9) continue;
-        return { x, y, chase: other, chaseAngle: angle };
+      const spot = pickSpotAround(agent, other, agents, rand);
+      if (spot) {
+        return {
+          x: spot.x,
+          y: spot.y,
+          chase: other,
+          chaseAngle: spot.angle,
+        };
       }
     }
   }
@@ -295,11 +482,11 @@ function pickTarget(
     const y = Math.sin(theta) * radius;
     if (!isWalkable(x, y)) continue;
     if (!segmentWalkable(agent.x, agent.y, x, y)) continue;
-    if (Math.hypot(x - agent.x, y - agent.y) < 1.4) continue;
+    if (Math.hypot(x - agent.x, y - agent.y) < 1.8) continue;
     if (
       agents.some(
         (other) =>
-          other !== agent && Math.hypot(other.x - x, other.y - y) < 0.8,
+          other !== agent && Math.hypot(other.x - x, other.y - y) < SEPARATION,
       )
     ) {
       continue;
@@ -309,10 +496,60 @@ function pickTarget(
   return null;
 }
 
+/** Characters a walker should keep clear of while moving. */
+function blocksWalker(other: Agent) {
+  return (
+    other.state === "idle" ||
+    other.state === "walk" ||
+    other.state === "chat" ||
+    other.state === "returning" ||
+    (other.state === "thrown" && Boolean(other.flight?.landed))
+  );
+}
+
+/**
+ * Try to advance a walker one step. If the straight path would crowd someone,
+ * fan out to either side and slide around them; returns null if every
+ * direction is blocked, so the caller can pause instead of jogging in place.
+ */
+function stepWalker(
+  agent: Agent,
+  agents: Agent[],
+  step: number,
+  heading: number,
+): { x: number; y: number; heading: number } | null {
+  for (const offset of STEER_OFFSETS) {
+    const nextHeading = heading + offset;
+    const x = agent.x + Math.sin(nextHeading) * step;
+    const y = agent.y + Math.cos(nextHeading) * step;
+    if (!isWalkable(x, y)) continue;
+
+    let clear = true;
+    for (const other of agents) {
+      if (other === agent || !blocksWalker(other)) continue;
+      const nextGap = Math.hypot(other.x - x, other.y - y);
+      if (nextGap >= SEPARATION) continue;
+      // If already inside someone's personal space, only moves that open the
+      // gap are allowed.
+      const currentGap = Math.hypot(other.x - agent.x, other.y - agent.y);
+      if (nextGap > currentGap + 1e-6) continue;
+      clear = false;
+      break;
+    }
+    if (!clear) continue;
+
+    // A sidestep must not leave the walkable floor along the way.
+    if (offset !== 0 && !segmentWalkable(agent.x, agent.y, x, y)) continue;
+    return { x, y, heading: nextHeading };
+  }
+  return null;
+}
+
 function findPartner(agent: Agent, agents: Agent[], rand: () => number) {
   const candidates: Agent[] = [];
   for (const other of agents) {
     if (other === agent) continue;
+    if (other.entering) continue;
     if (other.state !== "idle" || other.partner) continue;
     if (other.bubbleCooldown > 0) continue;
     if (Math.hypot(other.x - agent.x, other.y - agent.y) > CHAT_RANGE) continue;
@@ -322,27 +559,57 @@ function findPartner(agent: Agent, agents: Agent[], rand: () => number) {
   return candidates[Math.floor(rand() * candidates.length)];
 }
 
-function startChat(a: Agent, b: Agent, rand: () => number) {
+function startChat(
+  a: Agent,
+  b: Agent,
+  rand: () => number,
+  onChatStart?: (a: Person, b: Person) => void,
+) {
   const duration = 3 + rand() * 2.4;
   a.state = "chat";
   a.partner = b;
   a.timer = duration;
   a.chase = null;
+  a.moving = false;
   b.state = "chat";
   b.partner = a;
   b.timer = duration;
   b.chase = null;
+  b.moving = false;
 
   a.bubble = {
-    text: pickLine(a.person.relation, rand),
+    text: pickLine(a.person.relation, rand, a.person.host),
     ttl: BUBBLE_TIME,
     delay: 0,
   };
   b.bubble = {
-    text: pickLine(b.person.relation, rand),
+    text: pickLine(b.person.relation, rand, b.person.host),
     ttl: BUBBLE_TIME,
     delay: 1.15 + rand() * 0.5,
   };
+
+  onChatStart?.(a.person, b.person);
+}
+
+/** Finish a conversation for both participants and stagger their next chat. */
+function endChat(agent: Agent, rand: () => number) {
+  const partner = agent.partner;
+  const hostInvolved = Boolean(agent.person.host || partner?.person.host);
+  const idle = (who: Agent) => {
+    who.state = "idle";
+    who.partner = null;
+    who.chase = null;
+    who.moving = false;
+    who.timer = who.person.host ? 0.25 + rand() * 0.35 : 0.5 + rand() * 1;
+    // Keep both quiet long enough that they drift apart instead of
+    // immediately restarting the same conversation.
+    who.bubbleCooldown = hostInvolved
+      ? 1.6 + rand() * 1.4
+      : 3 + rand() * 5;
+  };
+
+  idle(agent);
+  if (partner && partner.partner === agent) idle(partner);
 }
 
 function separate(agents: Agent[], pinned: Set<Agent> | null) {
@@ -350,7 +617,6 @@ function separate(agents: Agent[], pinned: Set<Agent> | null) {
     for (let j = i + 1; j < agents.length; j += 1) {
       const a = agents[i];
       const b = agents[j];
-      if (a.partner === b) continue;
       if (!isCrowd(a) || !isCrowd(b)) continue;
 
       let dx = b.x - a.x;
@@ -366,10 +632,11 @@ function separate(agents: Agent[], pinned: Set<Agent> | null) {
       const ux = dx / dist;
       const uy = dy / dist;
       const gap = SEPARATION - dist;
-      // Someone who has just walked back to their spot holds their ground for
-      // this frame; the neighbour yields the whole gap instead of both moving.
-      const pinA = pinned?.has(a) ?? false;
-      const pinB = pinned?.has(b) ?? false;
+      // Someone who has just walked back to their spot (or the host, who is
+      // anchored at the centre) holds their ground for this frame; the
+      // neighbour yields the whole gap instead of both moving.
+      const pinA = Boolean(a.person.host) || (pinned?.has(a) ?? false);
+      const pinB = Boolean(b.person.host) || (pinned?.has(b) ?? false);
       if (pinA && pinB) continue;
 
       const pushA = pinA ? 0 : pinB ? gap : gap / 2;
@@ -392,8 +659,10 @@ function separate(agents: Agent[], pinned: Set<Agent> | null) {
 }
 
 export interface UpdateOptions {
-  /** When false, people stop wandering / chatting (reduced motion). */
+  /** Test/debug switch: when false, people stop wandering and chatting. */
   wander?: boolean;
+  /** Called whenever two chibis start a new conversation. */
+  onChatStart?: (a: Person, b: Person) => void;
 }
 
 export function updateAgents(
@@ -402,10 +671,15 @@ export function updateAgents(
   rand: () => number = Math.random,
   options: UpdateOptions = {},
 ) {
-  const { wander = true } = options;
+  const { wander = true, onChatStart } = options;
   const arrivals = wander ? new Set<Agent>() : null;
 
   for (const agent of agents) {
+    agent.moving = false;
+
+    // --- Dropping into the space: wait until landed before joining the crowd.
+    if (agent.entering) continue;
+
     // --- Grabbed / thrown / returning: handled by physics, not the crowd AI.
     if (agent.state === "held") continue;
 
@@ -506,7 +780,12 @@ export function updateAgents(
     if (agent.state === "walk") {
       const chase = agent.chase;
       if (chase) {
-        if (chase.state === "chat" || chase.partner || !isCrowd(chase)) {
+        if (
+          chase.state === "chat" ||
+          chase.partner ||
+          !isCrowd(chase) ||
+          chase.entering
+        ) {
           // They found someone else or got picked up; keep walking to the old
           // spot, then re-plan.
           agent.chase = null;
@@ -518,9 +797,11 @@ export function updateAgents(
             agent.state = "idle";
             agent.timer = 0;
             agent.chase = null;
+            agent.blocked = 0;
             chase.state = "idle";
             chase.timer = 0;
             chase.chase = null;
+            chase.blocked = 0;
             continue;
           }
 
@@ -529,6 +810,7 @@ export function updateAgents(
             agent.state = "idle";
             agent.timer = 0;
             agent.chase = null;
+            agent.blocked = 0;
             continue;
           }
 
@@ -557,14 +839,35 @@ export function updateAgents(
         agent.state = "idle";
         agent.timer = 0.5 + rand() * 1.2;
         agent.chase = null;
+        agent.blocked = 0;
       } else {
         const step = Math.min(dist, agent.speed * dt);
-        agent.x += (dx / dist) * step;
-        agent.y += (dy / dist) * step;
-        agent.animT += step * 3.2;
-        agent.angle = Math.atan2(dx, dy);
+        const moved = stepWalker(agent, agents, step, Math.atan2(dx, dy));
+        if (moved) {
+          agent.x = moved.x;
+          agent.y = moved.y;
+          agent.animT += step * 3.2;
+          agent.angle = moved.heading;
+          agent.moving = true;
+          agent.blocked = 0;
+        } else {
+          // Someone is in the way. Hold still (no walk cycle) and give the
+          // crowd a moment to clear; if it doesn't, stop and re-plan.
+          agent.blocked += dt;
+          if (agent.blocked >= BLOCKED_GIVE_UP) {
+            agent.state = "idle";
+            agent.timer = 0.35 + rand() * 0.7;
+            agent.chase = null;
+            agent.blocked = 0;
+          }
+        }
       }
       continue;
+    }
+
+    if (agent.person.host && agent.state === "idle") {
+      // The host stays at the centre and faces the camera while waiting.
+      agent.angle = 0;
     }
 
     agent.timer -= dt;
@@ -575,16 +878,14 @@ export function updateAgents(
         agent.state = "idle";
         agent.partner = null;
         agent.timer = 0.4;
+        agent.bubbleCooldown = Math.max(agent.bubbleCooldown, 1.2);
         continue;
       }
 
       agent.angle = Math.atan2(partner.x - agent.x, partner.y - agent.y);
 
       if (agent.timer <= 0) {
-        agent.state = "idle";
-        agent.partner = null;
-        agent.timer = 0.5 + rand() * 2;
-        agent.bubbleCooldown = 3 + rand() * 5;
+        endChat(agent, rand);
       }
       continue;
     }
@@ -594,7 +895,13 @@ export function updateAgents(
     const partner =
       agent.bubbleCooldown <= 0 ? findPartner(agent, agents, rand) : null;
     if (partner) {
-      startChat(agent, partner, rand);
+      startChat(agent, partner, rand, onChatStart);
+      continue;
+    }
+
+    // The host chats with anyone who comes close, but never wanders off.
+    if (agent.person.host) {
+      agent.timer = 0.35 + rand() * 0.5;
       continue;
     }
 
@@ -605,6 +912,7 @@ export function updateAgents(
       agent.chase = target.chase;
       agent.chaseAngle = target.chaseAngle;
       agent.state = "walk";
+      agent.blocked = 0;
     } else {
       agent.timer = 1;
     }

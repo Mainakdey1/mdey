@@ -29,7 +29,14 @@ cd made
 npm install
 ```
 
-No environment variables are currently required.
+3. Optional: enable visitor chibis in the People space (Neon Postgres). Copy `.env.example` to `.env.local` and fill in:
+
+   - `DATABASE_URL`: your Neon connection string.
+   - `IP_HASH_SALT`: a random secret (for example from `openssl rand -hex 32`) used to hash IPs for the registration rate limit.
+
+   Then create the table by either running `npm run db:migrate` or pasting `db/schema.sql` into the Neon SQL editor.
+
+   Without `DATABASE_URL`, the People space still shows the host chibi; visitor registration is disabled.
 
 ## Development
 
@@ -49,6 +56,7 @@ Open [http://localhost:3000](http://localhost:3000) in your browser. The page up
 | `npm run build` | Creates an optimized production build |
 | `npm run start` | Runs the production build locally |
 | `npm run lint` | Runs ESLint |
+| `npm run db:migrate` | Applies `db/schema.sql` to `DATABASE_URL` |
 
 ## Production Build
 

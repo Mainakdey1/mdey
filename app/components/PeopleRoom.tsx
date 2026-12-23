@@ -30,6 +30,7 @@ import {
   grabAgent,
   removeAgent,
   spawnAgent,
+  spawnArrivingAgent,
   throwAgent,
   updateAgents,
   type Agent,
@@ -41,6 +42,7 @@ import {
   type PeopleResponse,
 } from "../lib/visitor";
 import CharacterCreator from "./CharacterCreator";
+import PeopleMusicPlayer from "./PeopleMusicPlayer";
 import PersonProfile from "./PersonProfile";
 
 const PROJECTED = new THREE.Vector3();
@@ -61,12 +63,63 @@ const DRAG_THRESHOLD = 5;
 /** Pointer history window used to measure throw velocity. */
 const VELOCITY_WINDOW = 110;
 
-/** Host entrance: drop in from above the camera frame, squash, then hop. */
-const HOST_DROP_HEIGHT = 15;
-const HOST_FALL_TIME = 0.9;
+/**
+ * Host entrance: the space opens on a close-up POV of Mainak suspended high
+ * above the floor. Clicking him drops him (and the camera) to the ground; once
+ * he lands the camera pulls back to the normal view and visitors sprint in
+ * from the horizon.
+ */
+const HOST_SUSPEND_HEIGHT = 15;
+const SUSPEND_BOB = 0.13;
+const HOST_FALL_TIME = 1;
 const HOST_IMPACT_SQUASH_TIME = 0.16;
 const HOST_SETTLE_TIME = 0.44;
-const HOST_ENTRANCE_TIME = HOST_FALL_TIME + HOST_SETTLE_TIME;
+const HOST_IMPACT_HOP = 0.35;
+/** Beat between landing and the zoom-out so the impact reads. */
+const HOST_ZOOM_HOLD = 0.16;
+const HOST_ZOOM_TIME = 1.9;
+/** Camera pose relative to the host's feet for the opening close-up POV. */
+const HOST_POV = {
+  offsetX: 0.55,
+  eyeY: 1.55,
+  offsetZ: 5.05,
+  targetY: 1.22,
+};
+
+type EntrancePhase = "suspended" | "falling" | "zooming" | "entered";
+
+const POV_POS = new THREE.Vector3();
+const POV_TARGET = new THREE.Vector3();
+
+/**
+ * Portrait windows have a much narrower horizontal field of view. Pull the
+ * close-up POV back a little there so the whole chibi stays in frame.
+ */
+function povScale(world: World) {
+  const aspect = Math.max(0.2, world.camera.aspect);
+  return Math.min(1.75, Math.max(1, 0.82 / aspect));
+}
+
+/** Place the camera in the close-up POV relative to the host's feet height. */
+function setPovCamera(
+  world: World,
+  hostBaseY: number,
+  dipY = 0,
+  shake = 0,
+  shakeTime = 0,
+) {
+  const scale = povScale(world);
+  const sx = shake ? Math.sin(shakeTime * 53) * 0.016 * shake : 0;
+  const sy = shake ? Math.sin(shakeTime * 47 + 1) * 0.022 * shake : 0;
+  const tx = shake ? Math.sin(shakeTime * 59 + 2) * 0.01 * shake : 0;
+  const px = HOST_POV.offsetX * scale + sx;
+  const py = hostBaseY + HOST_POV.eyeY + dipY + sy;
+  const pz = HOST_POV.offsetZ * scale;
+  const ty = hostBaseY + HOST_POV.targetY + dipY * 0.65;
+  world.camera.position.set(px, py, pz);
+  world.controls.target.set(tx, ty, 0);
+  world.camera.lookAt(tx, ty, 0);
+}
 
 interface DragState {
   pointerId: number;
@@ -96,6 +149,13 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
   const bubbleRefs = useRef(new Map<string, HTMLDivElement>());
   const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
   const dragRef = useRef<DragState | null>(null);
+  /** Visitors waiting for the host to land before sprinting in. */
+  const pendingVisitorsRef = useRef<Person[]>([]);
+  const visitorsReleasedRef = useRef(false);
+  const spawnPendingVisitorsRef = useRef<() => void>(() => {});
+  const requestFallRef = useRef<() => void>(() => {});
+  const phaseRef = useRef<EntrancePhase>("suspended");
+  const [phase, setPhase] = useState<EntrancePhase>("suspended");
 
   const [roster, setRoster] = useState<Person[]>(PEOPLE);
   const [mine, setMine] = useState<OwnChibi | null>(null);
@@ -138,25 +198,82 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       );
     }
 
-    // The host drops into the space while the visitor roster loads in parallel.
-    // Always plays, even when reduced motion is enabled.
-    const hostAgent =
-      agents.find((agent) => agent.person.host) ?? null;
-    let hostDrop = 0;
-    let hostLanded = !hostAgent;
+    // The host starts suspended high above the floor, seen in close-up. His
+    // fall only starts when the visitor clicks him. Always plays, even when
+    // reduced motion is enabled.
+    const hostAgent = agents.find((agent) => agent.person.host) ?? null;
+    let hostBaseY = HOST_SUSPEND_HEIGHT;
     if (hostAgent) {
       hostAgent.entering = true;
       hostAgent.timer = 0.35;
       const hostRig = rigs.get(hostAgent.person.id);
       if (hostRig) {
-        hostRig.group.position.set(
-          hostAgent.x,
-          HOST_DROP_HEIGHT,
-          hostAgent.y,
-        );
+        hostRig.group.position.set(hostAgent.x, hostBaseY, hostAgent.y);
       }
-      world.placeShadow(hostAgent.person.id, hostAgent.x, hostAgent.y, HOST_DROP_HEIGHT);
+      world.placeShadow(
+        hostAgent.person.id,
+        hostAgent.x,
+        hostAgent.y,
+        hostBaseY,
+      );
     }
+
+    // Camera starts locked on the suspended host; OrbitControls comes back
+    // once the landing zoom-out finishes.
+    world.autoFrame = false;
+    world.controls.enabled = false;
+    setPovCamera(world, hostBaseY);
+
+    // --- Entrance state machine -----------------------------------------
+    let entrancePhase: EntrancePhase = "suspended";
+    const setEntrancePhase = (next: EntrancePhase) => {
+      entrancePhase = next;
+      phaseRef.current = next;
+      setPhase(next);
+    };
+    phaseRef.current = "suspended";
+    visitorsReleasedRef.current = false;
+
+    let suspendedClock = 0;
+    let fallStartY = HOST_SUSPEND_HEIGHT;
+    let fallElapsed = 0;
+    let zoomElapsed = 0;
+
+    requestFallRef.current = () => {
+      if (entrancePhase !== "suspended") return;
+      fallStartY = hostBaseY;
+      fallElapsed = 0;
+      hoverRef.current = null;
+      setHoverPerson(null);
+      world.placeHover(0, 0, false);
+      setEntrancePhase("falling");
+    };
+
+    // Visitors are queued while the host is still in the air; once he lands
+    // they sprint in from the horizon toward free spots around the floor.
+    const spawnVisitorList = (visitors: Person[]) => {
+      if (visitors.length === 0) return;
+      visitors.forEach((person, index) => {
+        if (agents.some((agent) => agent.person.id === person.id)) return;
+        const agent = spawnArrivingAgent(
+          agents,
+          person,
+          index,
+          visitors.length,
+        );
+        const rig = world.addCharacter(person.id, lookForPerson(person));
+        rig.group.position.set(agent.x, 0, agent.y);
+        rig.group.quaternion.setFromAxisAngle(UP, agent.angle);
+        rigs.set(person.id, rig);
+        world.placeShadow(person.id, agent.x, agent.y, 0);
+      });
+    };
+    spawnPendingVisitorsRef.current = () => {
+      const queued = pendingVisitorsRef.current;
+      if (queued.length === 0) return;
+      pendingVisitorsRef.current = [];
+      spawnVisitorList(queued);
+    };
 
     // Chirp softly whenever two chibis start a conversation.
     chime.attach();
@@ -183,41 +300,96 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       last = time;
       if (document.hidden) return;
 
-      // Advance the host's drop-in; visitors are already loading/roaming.
-      if (!hostLanded && hostAgent) {
-        hostDrop += dt;
-        if (hostDrop >= HOST_ENTRANCE_TIME) {
-          hostDrop = HOST_ENTRANCE_TIME;
-          hostLanded = true;
-          hostAgent.entering = false;
-          hostAgent.timer = 0.25 + Math.random() * 0.3;
-        }
-      }
-
-      const hostEntranceActive = !hostLanded && hostAgent !== null;
-      let hostOffsetY = 0;
+      // Advance the entrance: suspended close-up → click-triggered fall →
+      // landing zoom-out → normal orbit controls.
+      const hostEntranceActive =
+        hostAgent !== null && entrancePhase !== "entered";
       let hostSquashY = 1;
       let hostSquashXZ = 1;
+      let hostFloating = false;
       let hostFalling = false;
-      if (hostEntranceActive) {
-        if (hostDrop < HOST_FALL_TIME) {
-          const u = hostDrop / HOST_FALL_TIME;
-          hostOffsetY = HOST_DROP_HEIGHT * (1 - u * u);
+
+      if (entrancePhase === "suspended") {
+        suspendedClock += dt;
+        hostBaseY =
+          HOST_SUSPEND_HEIGHT + Math.sin(suspendedClock * 1.55) * SUSPEND_BOB;
+        hostFloating = true;
+        setPovCamera(world, hostBaseY);
+      } else if (entrancePhase === "falling") {
+        fallElapsed += dt;
+        if (fallElapsed < HOST_FALL_TIME) {
+          const u = fallElapsed / HOST_FALL_TIME;
+          hostBaseY = fallStartY * (1 - u * u);
           hostFalling = true;
+          setPovCamera(world, hostBaseY, 0, u, time * 0.001);
         } else {
-          const settled = hostDrop - HOST_FALL_TIME;
-          if (settled < HOST_IMPACT_SQUASH_TIME) {
-            const s = Math.sin(
-              Math.PI * (settled / HOST_IMPACT_SQUASH_TIME),
+          // Touchdown: freeze the impact frame, release the visitors, and
+          // start pulling the camera back to the normal overview.
+          hostBaseY = 0;
+          fallElapsed = HOST_FALL_TIME;
+          zoomElapsed = 0;
+          setPovCamera(world, 0);
+          visitorsReleasedRef.current = true;
+          spawnPendingVisitorsRef.current();
+          setEntrancePhase("zooming");
+        }
+      } else if (entrancePhase === "zooming") {
+        zoomElapsed += dt;
+        hostBaseY = 0;
+
+        // Impact squash, then a small rebound hop while the camera pulls back.
+        if (zoomElapsed < HOST_IMPACT_SQUASH_TIME) {
+          const s = Math.sin(
+            Math.PI * (zoomElapsed / HOST_IMPACT_SQUASH_TIME),
+          );
+          hostSquashY = 1 - 0.26 * s;
+          hostSquashXZ = 1 + 0.14 * s;
+        } else if (zoomElapsed < HOST_SETTLE_TIME) {
+          const u =
+            (zoomElapsed - HOST_IMPACT_SQUASH_TIME) /
+            (HOST_SETTLE_TIME - HOST_IMPACT_SQUASH_TIME);
+          hostBaseY = HOST_IMPACT_HOP * Math.sin(Math.PI * u) * (1 - 0.25 * u);
+        }
+
+        const zoomU = Math.min(
+          1,
+          Math.max(0, (zoomElapsed - HOST_ZOOM_HOLD) / HOST_ZOOM_TIME),
+        );
+        if (zoomU <= 0) {
+          // A small camera dip from the landing impact.
+          const dip =
+            -0.16 *
+            Math.sin(
+              Math.PI * Math.min(1, zoomElapsed / HOST_IMPACT_SQUASH_TIME),
             );
-            hostSquashY = 1 - 0.26 * s;
-            hostSquashXZ = 1 + 0.14 * s;
-          } else {
-            const u =
-              (settled - HOST_IMPACT_SQUASH_TIME) /
-              (HOST_SETTLE_TIME - HOST_IMPACT_SQUASH_TIME);
-            hostOffsetY = 0.35 * Math.sin(Math.PI * u) * (1 - 0.25 * u);
+          setPovCamera(world, 0, dip);
+        } else {
+          const eased = zoomU * zoomU * (3 - 2 * zoomU);
+          const end = world.defaultView();
+          const scale = povScale(world);
+          POV_POS.set(
+            HOST_POV.offsetX * scale,
+            HOST_POV.eyeY,
+            HOST_POV.offsetZ * scale,
+          );
+          POV_TARGET.set(0, HOST_POV.targetY, 0);
+          world.camera.position.lerpVectors(POV_POS, end.position, eased);
+          world.controls.target.lerpVectors(POV_TARGET, end.target, eased);
+          world.camera.lookAt(world.controls.target);
+        }
+
+        if (zoomElapsed >= HOST_ZOOM_HOLD + HOST_ZOOM_TIME) {
+          const end = world.defaultView();
+          world.camera.position.copy(end.position);
+          world.controls.target.copy(end.target);
+          world.controls.update();
+          world.controls.enabled = true;
+          world.autoFrame = true;
+          if (hostAgent) {
+            hostAgent.entering = false;
+            hostAgent.timer = 0.35 + Math.random() * 0.3;
           }
+          setEntrancePhase("entered");
         }
       }
 
@@ -265,7 +437,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
           rig.group.position.set(
             agent.x,
             (held ? CHARACTER_HOLD_HEIGHT : 0) +
-              (hostEntrance ? hostOffsetY : 0),
+              (hostEntrance ? hostBaseY : 0),
             agent.y,
           );
         }
@@ -293,12 +465,14 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
               ),
           );
         } else if (hostEntrance) {
-          clearance = hostOffsetY;
+          clearance = hostBaseY;
         }
         world.placeShadow(agent.person.id, agent.x, agent.y, clearance);
 
+        const sprinting = agent.state === "arriving" && agent.moving;
         const walking =
           (agent.state === "walk" && agent.moving) ||
+          sprinting ||
           (returning &&
             flight !== null &&
             uprightness(flight, agent.angle) > 0.75);
@@ -336,17 +510,21 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
           rig.body.rotation.set(0, 0, 0);
           rig.head.rotation.set(0, 0, twitch);
         } else if (hostEntrance) {
-          if (hostFalling) {
-            // Arms up and legs dangling while dropping in from above.
-            const wobble = Math.sin(time * 0.012);
-            const spread = 0.72 + wobble * 0.08;
-            rig.leftArm.rotation.set(-0.35 + wobble * 0.12, 0, -spread);
-            rig.rightArm.rotation.set(-0.35 - wobble * 0.12, 0, spread);
-            rig.leftLeg.rotation.set(0.28 + wobble * 0.1, 0, -0.12);
-            rig.rightLeg.rotation.set(0.28 - wobble * 0.1, 0, 0.12);
+          if (hostFloating || hostFalling) {
+            // Arms out and legs dangling while suspended / dropping in.
+            const wobble = Math.sin(time * (hostFloating ? 0.0019 : 0.012));
+            const spread = (hostFloating ? 0.58 : 0.78) + wobble * 0.08;
+            rig.leftArm.rotation.set(-0.3 + wobble * 0.12, 0, -spread);
+            rig.rightArm.rotation.set(-0.3 - wobble * 0.12, 0, spread);
+            rig.leftLeg.rotation.set(0.24 + wobble * 0.1, 0, -0.12);
+            rig.rightLeg.rotation.set(0.24 - wobble * 0.1, 0, 0.12);
             rig.body.position.y = 0;
-            rig.body.rotation.set(0.06 + wobble * 0.035, 0, wobble * 0.03);
-            rig.head.rotation.set(-0.1, 0, wobble * 0.05);
+            rig.body.rotation.set(
+              (hostFloating ? 0.02 : 0.06) + wobble * 0.035,
+              0,
+              wobble * 0.03,
+            );
+            rig.head.rotation.set(-0.08, 0, wobble * 0.05);
           } else {
             // Squash on impact, then a small rebound hop.
             const squash = 1 - hostSquashY;
@@ -359,17 +537,23 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
             rig.head.rotation.set(0.06, 0, 0);
           }
         } else {
-          const swing = walking ? Math.sin(agent.animT * 2.6) * 0.62 : 0;
+          const swingAmp = sprinting ? 0.98 : 0.62;
+          const swing = walking
+            ? Math.sin(agent.animT * 2.6) * swingAmp
+            : 0;
+          const armSwing = sprinting ? 1.05 : 0.85;
+          const armOut = sprinting ? 0.08 : 0;
           rig.leftLeg.rotation.set(swing, 0, 0);
           rig.rightLeg.rotation.set(-swing, 0, 0);
-          rig.leftArm.rotation.set(-swing * 0.85, 0, 0);
-          rig.rightArm.rotation.set(swing * 0.85, 0, 0);
+          rig.leftArm.rotation.set(-swing * armSwing, 0, -armOut);
+          rig.rightArm.rotation.set(swing * armSwing, 0, armOut);
           rig.body.position.y = walking
-            ? Math.abs(Math.sin(agent.animT * 2.6)) * 0.035
+            ? Math.abs(Math.sin(agent.animT * 2.6)) *
+              (sprinting ? 0.085 : 0.035)
             : reduceMotion
               ? 0
               : Math.sin(time * 0.0018 + agent.x) * 0.01;
-          rig.body.rotation.set(0, 0, 0);
+          rig.body.rotation.set(sprinting ? 0.12 : 0, 0, 0);
           rig.head.rotation.set(
             agent.state === "chat" && !reduceMotion
               ? Math.sin(time * 0.006 + agent.x) * 0.08
@@ -380,11 +564,16 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         }
       }
 
-      // Hover ring.
+      // Hover ring. During the opening close-up only the suspended host is
+      // hoverable; everyone else waits until the entrance finishes.
       const hoveredId = hoverRef.current;
       if (hoveredId) {
         const hovered = agents.find((a) => a.person.id === hoveredId);
-        if (hovered && canGrab(hovered)) world.placeHover(hovered.x, hovered.y, true);
+        const hoverable =
+          hovered !== undefined &&
+          (canGrab(hovered) ||
+            (entrancePhase === "suspended" && Boolean(hovered.person.host)));
+        if (hovered && hoverable) world.placeHover(hovered.x, hovered.y, true);
         else world.placeHover(0, 0, false);
       } else {
         world.placeHover(0, 0, false);
@@ -426,11 +615,15 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       worldRef.current = null;
       agentsRef.current = [];
       rigs.clear();
+      visitorsReleasedRef.current = false;
+      spawnPendingVisitorsRef.current = () => {};
+      requestFallRef.current = () => {};
     };
   }, []);
 
-  // Load visitor chibis from the database and add them to the live crowd.
-  // The host is already in the space; visitors join as soon as they arrive.
+  // Load visitor chibis from the database while the host's entrance plays.
+  // They queue up and sprint in from the horizon as soon as he lands (or join
+  // straight away if the response arrives after the entrance has finished).
   useEffect(() => {
     let cancelled = false;
 
@@ -441,19 +634,10 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         const data = (await response.json()) as PeopleResponse;
         if (cancelled) return;
 
-        const world = worldRef.current;
-        const agents = agentsRef.current;
-        if (world) {
-          for (const person of data.people) {
-            if (agents.some((agent) => agent.person.id === person.id)) continue;
-            const agent = spawnAgent(agents, person);
-            const rig = world.addCharacter(person.id, lookForPerson(person));
-            rig.group.position.set(agent.x, 0, agent.y);
-            rig.group.quaternion.setFromAxisAngle(UP, agent.angle);
-            rigsRef.current.set(person.id, rig);
-            world.placeShadow(person.id, agent.x, agent.y, 0);
-          }
-        }
+        pendingVisitorsRef.current = data.people.filter(
+          (person) => !person.host,
+        );
+        if (visitorsReleasedRef.current) spawnPendingVisitorsRef.current();
 
         setRoster(data.people);
         setMine(data.mine);
@@ -720,7 +904,15 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
 
     if (pointerDownRef.current) return; // dragging the camera
     const agent = findAgent(pick(event.clientX, event.clientY));
-    const nextId = agent && canGrab(agent) ? agent.person.id : null;
+    let nextId: string | null = null;
+    if (agent) {
+      if (phaseRef.current === "suspended") {
+        // The opening close-up: only the floating host can be clicked.
+        if (agent.person.host) nextId = agent.person.id;
+      } else if (canGrab(agent)) {
+        nextId = agent.person.id;
+      }
+    }
     if (nextId === hoverRef.current) return;
     hoverRef.current = nextId;
     setHoverPerson(nextId && agent ? agent.person : null);
@@ -789,6 +981,11 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     if (Math.hypot(event.clientX - down.x, event.clientY - down.y) > 6) return;
 
     const agent = findAgent(pick(event.clientX, event.clientY));
+    if (phaseRef.current === "suspended") {
+      // Clicking Mainak in the opening close-up starts his fall.
+      if (agent?.person.host) requestFallRef.current();
+      return;
+    }
     if (agent && canGrab(agent)) setSelected(agent.person);
   };
 
@@ -817,16 +1014,20 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         : full
           ? "Space is full"
           : "Registration unavailable";
-  const createDisabled = !rosterLoaded || (!mine && !registrationOpen);
-  const createTitle = !rosterLoaded
-    ? "Loading visitor chibis…"
-    : mine
-      ? "Open your chibi"
-      : registrationOpen
-        ? "Register a chibi for this browser"
-        : full
-          ? "The space has reached its visitor limit."
-          : "Visitor registration is not configured right now.";
+  const createDisabled =
+    phase !== "entered" || !rosterLoaded || (!mine && !registrationOpen);
+  const createTitle =
+    phase !== "entered"
+      ? "Mainak is dropping in…"
+      : !rosterLoaded
+        ? "Loading visitor chibis…"
+        : mine
+          ? "Open your chibi"
+          : registrationOpen
+            ? "Register a chibi for this browser"
+            : full
+              ? "The space has reached its visitor limit."
+              : "Visitor registration is not configured right now.";
 
   const handleCreateClick = () => {
     if (mine) {
@@ -839,6 +1040,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
   return (
     <div
       className="relative h-full w-full overflow-hidden font-sans"
+      data-entrance-phase={phase}
       style={{
         background:
           "linear-gradient(180deg, #5a5f66 0%, #353940 45%, #17191d 100%)",
@@ -858,9 +1060,13 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
           className={`block h-full w-full touch-none select-none ${
             heldId
               ? "cursor-grabbing"
-              : hoverPerson
-                ? "cursor-pointer"
-                : "cursor-grab active:cursor-grabbing"
+              : phase !== "entered"
+                ? phase === "suspended" && hoverPerson?.host
+                  ? "cursor-pointer"
+                  : "cursor-default"
+                : hoverPerson
+                  ? "cursor-pointer"
+                  : "cursor-grab active:cursor-grabbing"
           }`}
         />
       </div>
@@ -915,12 +1121,31 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         </div>
       </header>
 
+      {/* Click-to-drop prompt for the opening close-up */}
+      {phase === "suspended" && !failed && (
+        <div className="pointer-events-none absolute inset-x-0 top-16 z-30 flex justify-center px-4 lg:top-auto lg:bottom-10">
+          <button
+            type="button"
+            onClick={() => requestFallRef.current()}
+            className="win-open pointer-events-auto flex items-center gap-2.5 rounded-full border border-white/20 bg-black/45 px-4 py-2.5 text-xs font-medium text-white shadow-[0_12px_36px_rgba(0,0,0,0.4)] backdrop-blur-md transition hover:border-white/40 hover:bg-black/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70"
+          >
+            <span className="relative flex size-2" aria-hidden="true">
+              <span className="absolute inline-flex size-full animate-ping rounded-full bg-white/70 opacity-60 motion-reduce:hidden" />
+              <span className="relative inline-flex size-2 rounded-full bg-white" />
+            </span>
+            Click Mainak to drop him in
+          </button>
+        </div>
+      )}
+
       {/* Hovered character */}
-      {hoverPerson && (
-        <div className="pointer-events-none absolute top-16 left-1/2 z-10 -translate-x-1/2 rounded-full border border-white/10 bg-black/50 px-3.5 py-1.5 text-xs font-medium text-white backdrop-blur-md sm:top-20">
+      {hoverPerson && phase === "entered" && (
+        <div className="pointer-events-none absolute top-16 left-1/2 z-20 -translate-x-1/2 rounded-full border border-white/10 bg-black/50 px-3.5 py-1.5 text-xs font-medium text-white backdrop-blur-md sm:top-20">
           {hoverPerson.name}
         </div>
       )}
+
+      <PeopleMusicPlayer />
 
       {selected &&
         !creator &&

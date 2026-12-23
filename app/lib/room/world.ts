@@ -76,12 +76,19 @@ export interface World {
   characterGroups: THREE.Group[];
   width: number;
   height: number;
+  /**
+   * When true (default), resizing the canvas keeps the camera at a sensible
+   * distance. Entrance/zoom animations turn this off while they drive the camera.
+   */
+  autoFrame: boolean;
   addCharacter(id: string, look: Look): CharacterRig;
   /** Remove a character (and their shadow) from the scene and free its resources. */
   removeCharacter(id: string): void;
   placeHover(x: number, y: number, visible: boolean): void;
   /** Keep a character's ground shadow under them (and smaller when airborne). */
   placeShadow(id: string, x: number, z: number, height: number): void;
+  /** Default un-orbited camera pose for the current aspect ratio. */
+  defaultView(): { position: THREE.Vector3; target: THREE.Vector3 };
   resize(width: number, height: number): void;
   render(): void;
   dispose(): void;
@@ -513,11 +520,23 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   // Pulled far back so the whole crowd fits comfortably in the frame.
   const BASE_DISTANCE = 33.5;
   const MAX_DISTANCE = 90;
+  const BASE_TARGET = new THREE.Vector3(0, 0.9, 0);
+  const BASE_OFFSET_DIR = new THREE.Vector3(
+    0,
+    15 - BASE_TARGET.y,
+    30,
+  ).normalize();
+  const distanceForAspect = (aspect: number) =>
+    Math.min(
+      MAX_DISTANCE,
+      BASE_DISTANCE * Math.max(1, 0.95 / Math.max(0.01, aspect)),
+    );
+
   const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 300);
   camera.position.set(0, 15, 30);
 
   const controls = new OrbitControls(camera, canvas);
-  controls.target.set(0, 0.9, 0);
+  controls.target.copy(BASE_TARGET);
   controls.enableDamping = true;
   controls.dampingFactor = 0.08;
   controls.enablePan = false;
@@ -637,6 +656,7 @@ export function createWorld(canvas: HTMLCanvasElement): World {
     characterGroups,
     width: 1,
     height: 1,
+    autoFrame: true,
 
     addCharacter(id, look) {
       const rig = buildCharacter(look);
@@ -684,6 +704,14 @@ export function createWorld(canvas: HTMLCanvasElement): World {
       shadow.scale.setScalar(1 / (1 + height * 0.55));
     },
 
+    defaultView() {
+      const distance = distanceForAspect(camera.aspect);
+      return {
+        position: BASE_TARGET.clone().addScaledVector(BASE_OFFSET_DIR, distance),
+        target: BASE_TARGET.clone(),
+      };
+    },
+
     resize(width, height) {
       world.width = width;
       world.height = height;
@@ -693,15 +721,15 @@ export function createWorld(canvas: HTMLCanvasElement): World {
       camera.updateProjectionMatrix();
 
       // Portrait windows get a longer lens so the crowd still fits in frame.
-      const offset = camera.position.clone().sub(controls.target);
-      const desired = Math.min(
-        MAX_DISTANCE,
-        BASE_DISTANCE * Math.max(1, 0.95 / aspect),
-      );
-      if (Math.abs(offset.length() - desired) > 0.05) {
-        offset.setLength(desired);
-        camera.position.copy(controls.target).add(offset);
-        controls.update();
+      // Entrance animations drive the camera themselves and opt out of this.
+      if (world.autoFrame) {
+        const offset = camera.position.clone().sub(controls.target);
+        const desired = distanceForAspect(aspect);
+        if (Math.abs(offset.length() - desired) > 0.05) {
+          offset.setLength(desired);
+          camera.position.copy(controls.target).add(offset);
+          controls.update();
+        }
       }
 
       // Keep the reflection crisp without wasting fill rate.
@@ -720,7 +748,9 @@ export function createWorld(canvas: HTMLCanvasElement): World {
     },
 
     render() {
-      controls.update();
+      // When controls are disabled the camera is being driven manually (an
+      // entrance fly-through or a character drag), so leave it untouched.
+      if (controls.enabled) controls.update();
       renderer.render(scene, camera);
     },
 

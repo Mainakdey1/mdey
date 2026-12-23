@@ -29,7 +29,8 @@ export type AgentState =
   | "chat"
   | "held"
   | "thrown"
-  | "returning";
+  | "returning"
+  | "arriving";
 
 /** Ballistics, ragdoll tumble, and walk-home state for a grabbed character. */
 export interface Flight {
@@ -126,10 +127,24 @@ export function canGrab(agent: Agent) {
   );
 }
 
+/** How far from the centre visitors start their run-in (just past the grid). */
+const HORIZON_NEAR = 27.5;
+const HORIZON_FAR = 31.5;
+
+/** Where to measure an agent from when reserving spawn spots. Visitors still
+ * running in from the horizon already "own" their destination, not their
+ * current far-away position, so later arrivals don't stack onto the same spot. */
+function occupiedSpot(agent: Agent) {
+  return agent.state === "arriving"
+    ? { x: agent.tx, y: agent.ty }
+    : { x: agent.x, y: agent.y };
+}
+
 function nearestAgentDistance(agents: Agent[], x: number, y: number) {
   let nearest = Infinity;
   for (const other of agents) {
-    const distance = Math.hypot(other.x - x, other.y - y);
+    const spot = occupiedSpot(other);
+    const distance = Math.hypot(spot.x - x, spot.y - y);
     if (distance < nearest) nearest = distance;
   }
   return nearest;
@@ -235,6 +250,43 @@ export function spawnAgent(
   near?: { x: number; y: number },
 ): Agent {
   const agent = makeAgent(person, agents, rand, near);
+  agents.push(agent);
+  return agent;
+}
+
+/**
+ * Add a visitor at the far edge of the floor and sprint them toward a free
+ * spot in the main area. `index` / `total` spread the runners across the far
+ * side of the horizon as seen from the default camera.
+ */
+export function spawnArrivingAgent(
+  agents: Agent[],
+  person: Person,
+  index: number,
+  total: number,
+  rand: () => number = Math.random,
+): Agent {
+  const target = pickSpawnPoint(agents, rand);
+  const agent = makeAgent(person, agents, rand, target);
+  const slots = Math.max(1, total);
+  const t = (Math.min(Math.max(index, 0), slots - 1) + 0.5) / slots;
+  // Fan out across the far side of the floor (negative z faces the camera).
+  // The arc stays inside the default camera's horizon even at 24 visitors.
+  const sweep = 0.56 * Math.PI;
+  const angle = Math.PI * 1.5 + (t - 0.5) * sweep + (rand() - 0.5) * 0.14;
+  const radius = HORIZON_NEAR + rand() * (HORIZON_FAR - HORIZON_NEAR);
+
+  agent.x = Math.cos(angle) * radius;
+  agent.y = Math.sin(angle) * radius;
+  agent.tx = target.x;
+  agent.ty = target.y;
+  agent.state = "arriving";
+  agent.speed = 7.2 + rand() * 1.8;
+  agent.angle = Math.atan2(agent.tx - agent.x, agent.ty - agent.y);
+  agent.timer = 0;
+  agent.chase = null;
+  agent.bubble = null;
+  agent.moving = true;
   agents.push(agent);
   return agent;
 }
@@ -503,6 +555,7 @@ function blocksWalker(other: Agent) {
     other.state === "walk" ||
     other.state === "chat" ||
     other.state === "returning" ||
+    other.state === "arriving" ||
     (other.state === "thrown" && Boolean(other.flight?.landed))
   );
 }
@@ -677,8 +730,32 @@ export function updateAgents(
   for (const agent of agents) {
     agent.moving = false;
 
-    // --- Dropping into the space: wait until landed before joining the crowd.
+    // --- Host entrance: inactive until the landing zoom-out finishes.
     if (agent.entering) continue;
+
+    // --- Running in from the horizon after the host's entrance lands.
+    if (agent.state === "arriving") {
+      const dx = agent.tx - agent.x;
+      const dy = agent.ty - agent.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 0.08) {
+        agent.x = agent.tx;
+        agent.y = agent.ty;
+        agent.state = "idle";
+        agent.timer = 0.25 + rand() * 0.9;
+        agent.bubbleCooldown = 0.4 + rand() * 1.4;
+        agent.moving = false;
+        continue;
+      }
+      const step = Math.min(dist, agent.speed * dt);
+      agent.x += (dx / dist) * step;
+      agent.y += (dy / dist) * step;
+      // Longer strides than a stroll, so the sprint reads as running.
+      agent.animT += step * 1.08;
+      agent.angle = Math.atan2(dx, dy);
+      agent.moving = true;
+      continue;
+    }
 
     // --- Grabbed / thrown / returning: handled by physics, not the crowd AI.
     if (agent.state === "held") continue;

@@ -9,9 +9,10 @@ import {
 } from "react";
 
 /**
- * Official YouTube uploads (Daft Punk / DaftPunkVEVO). Get Lucky always opens
- * first; prev/next walk this short playlist. The video stays a visible,
- * un-proxied YouTube embed so YouTube serves the ads and counts the views.
+ * Two official YouTube uploads (Daft Punk / PharrellWilliamsVEVO) on a loop:
+ * Get Lucky always opens first, then Happy, then back to Get Lucky. The video
+ * stays a visible, un-proxied YouTube embed so YouTube serves the ads and
+ * counts the views.
  */
 const PLAYLIST = [
   {
@@ -20,29 +21,9 @@ const PLAYLIST = [
     artist: "Daft Punk · Pharrell Williams · Nile Rodgers",
   },
   {
-    id: "NF-kLy44Hls",
-    title: "Lose Yourself to Dance",
-    artist: "Daft Punk · Pharrell Williams",
-  },
-  {
-    id: "FGBhQbmPwH8",
-    title: "One More Time",
-    artist: "Daft Punk",
-  },
-  {
-    id: "a5uQMwRMHcs",
-    title: "Instant Crush",
-    artist: "Daft Punk · Julian Casablancas",
-  },
-  {
-    id: "K0HSD_i2DvA",
-    title: "Around the World",
-    artist: "Daft Punk",
-  },
-  {
-    id: "gAjR4_CbPpQ",
-    title: "Harder, Better, Faster, Stronger",
-    artist: "Daft Punk",
+    id: "ZbZSe6N_BXs",
+    title: "Happy",
+    artist: "Pharrell Williams",
   },
 ] as const;
 
@@ -465,8 +446,8 @@ export default function PeopleMusicPlayer() {
         data-expanded={expanded}
         data-playing={playing}
         data-track-index={trackIndex}
-        className={`pointer-events-auto relative max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border border-white/15 bg-[#0b0e14]/70 text-white shadow-[0_22px_60px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-xl transition-[width] duration-300 ease-out ${
-          expanded ? "w-[25rem]" : "w-[17rem]"
+        className={`pointer-events-auto relative max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-3xl border border-white/15 bg-[#0b0e14]/70 text-white shadow-[0_22px_60px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-xl transition-[width] duration-300 ease-out ${
+          expanded ? "w-[22rem]" : "w-[14rem]"
         }`}
       >
         {/* Glassy sheen + translucent inner border */}
@@ -511,7 +492,7 @@ export default function PeopleMusicPlayer() {
             land on the expand overlay instead of YouTube's iframe. */}
         <div
           inert={!expanded || undefined}
-          className="relative mx-2.5 overflow-hidden rounded-xl border border-white/15 bg-black/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),inset_0_0_0_1px_rgba(255,255,255,0.04)]"
+          className="relative mx-2.5 overflow-hidden rounded-2xl border border-white/15 bg-black/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),inset_0_0_0_1px_rgba(255,255,255,0.04)]"
         >
           <div className="relative aspect-video w-full">
             <div
@@ -636,7 +617,7 @@ export default function PeopleMusicPlayer() {
             onClick={expand}
             aria-label="Expand music player"
             title="Open player"
-            className="absolute inset-0 z-30 cursor-pointer rounded-2xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white/80"
+            className="absolute inset-0 z-30 cursor-pointer rounded-3xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white/80"
           />
         )}
       </section>

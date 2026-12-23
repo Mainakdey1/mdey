@@ -4,7 +4,7 @@
 
 import { lookForPerson, type Person } from "../people";
 import { supportPointsForLook } from "./character";
-import { pickLine } from "./lines";
+import { pickCoffeeLine, pickLine } from "./lines";
 import { CHARACTER_PIVOT_Y, type SupportPoint } from "./metrics";
 import {
   quatFromYaw,
@@ -14,7 +14,13 @@ import {
   uprightness,
   yawFromQuat,
 } from "./physics";
-import { WALK_RADIUS, isWalkable, segmentWalkable } from "./scene";
+import {
+  COFFEE_MACHINE,
+  COFFEE_SPOTS,
+  WALK_RADIUS,
+  isWalkable,
+  segmentWalkable,
+} from "./scene";
 
 export interface Bubble {
   text: string;
@@ -27,10 +33,26 @@ export type AgentState =
   | "idle"
   | "walk"
   | "chat"
+  | "coffee"
   | "held"
   | "thrown"
   | "returning"
   | "arriving";
+
+export type CoffeePhase = "to" | "waiting" | "back";
+
+/** Shared details of a two-chibi coffee run to the espresso machine. */
+export interface CoffeeTrip {
+  mate: Agent;
+  /** Which of the two side-by-side spots at the machine this chibi takes. */
+  slot: 0 | 1;
+  phase: CoffeePhase;
+  /** Shared walking pace for the pair on both legs of the trip. */
+  pace: number;
+  /** Where this chibi was before the trip and heads back to afterwards. */
+  returnX: number;
+  returnY: number;
+}
 
 /** Ballistics, ragdoll tumble, and walk-home state for a grabbed character. */
 export interface Flight {
@@ -77,8 +99,18 @@ export interface Agent {
   /** Someone this agent is walking over to talk to. */
   chase: Agent | null;
   chaseAngle: number;
+  /** Active coffee-run pairing; null outside a trip. */
+  coffee: CoffeeTrip | null;
+  /** Seconds before this visitor will head out for coffee again. */
+  coffeeCooldown: number;
+  /** True while carrying the takeaway cup. */
+  hasCoffee: boolean;
+  /** Seconds left before the cup disappears once they're back. */
+  cupTimer: number;
   /** Set while held, thrown or returning; null during normal wandering. */
   flight: Flight | null;
+  /** Remaining waypoints while sprinting in (e.g. around the coffee machine). */
+  via: { x: number; y: number }[];
   /** True on frames where a walker actually advanced (drives the walk cycle). */
   moving: boolean;
   /** Seconds this walker has been unable to make progress. */
@@ -99,12 +131,38 @@ const APPROACH_DISTANCE = 1.3;
 /** Minimum gap between characters when they first spawn. */
 const SPAWN_SPACING = 2;
 const NEAR_SPAWN_SPACING = 1.5;
+/** Normal wandering speed range (m/s); only the initial horizon run-in sprints. */
+const WALK_SPEED_MIN = 1.25;
+const WALK_SPEED_SPAN = 0.55;
+
+function pickWalkSpeed(rand: () => number) {
+  return WALK_SPEED_MIN + rand() * WALK_SPEED_SPAN;
+}
 /** A walker blocked by someone else for this long gives up and re-plans. */
 const BLOCKED_GIVE_UP = 0.35;
 /** Steering angles (radians) tried when a walker's straight step is blocked. */
 const STEER_OFFSETS = [0, 0.45, -0.45, 0.9, -0.9, 1.35, -1.35];
 /** Chance a wandering chibi heads over to chat with the host when free. */
 const HOST_PULL = 0.34;
+
+/** Chance a pair of visitors turns a finished chat into a coffee run. */
+const COFFEE_CHANCE = 0.42;
+/** Seconds a pair waits at the machine for their order. */
+const COFFEE_WAIT_MIN = 2.8;
+const COFFEE_WAIT_SPAN = 1.4;
+/** Shared walking pace for the trip to the machine and back. */
+const COFFEE_PACE_MIN = 1.45;
+const COFFEE_PACE_SPAN = 0.3;
+/** If either half of the pair is blocked this long, they give up/settle. */
+const COFFEE_STUCK_TIME = 1.4;
+/** Cooldowns so the same pair doesn't live at the coffee machine. */
+const COFFEE_INITIAL_COOLDOWN_MIN = 8;
+const COFFEE_INITIAL_COOLDOWN_SPAN = 10;
+const COFFEE_COOLDOWN_MIN = 26;
+const COFFEE_COOLDOWN_SPAN = 24;
+/** How long the takeaway cup stays in hand once they're back in the area. */
+const CUP_LINGER_MIN = 6;
+const CUP_LINGER_SPAN = 5;
 
 /** Characters can be thrown outside the walking ring, but not off the floor. */
 const FLIGHT_LIMIT = 20;
@@ -123,13 +181,14 @@ function isCrowd(agent: Agent) {
 /** True while a character can be hovered, clicked or grabbed. */
 export function canGrab(agent: Agent) {
   return (
-    !agent.entering && (isCrowd(agent) || agent.state === "returning")
+    !agent.entering &&
+    (isCrowd(agent) || agent.state === "returning" || agent.state === "coffee")
   );
 }
 
-/** How far from the centre visitors start their run-in (just past the grid). */
-const HORIZON_NEAR = 27.5;
-const HORIZON_FAR = 31.5;
+/** Fallback run-in distance when no camera-aware spawn point is supplied. */
+const HORIZON_NEAR = 34;
+const HORIZON_FAR = 38;
 
 /** Where to measure an agent from when reserving spawn spots. Visitors still
  * running in from the horizon already "own" their destination, not their
@@ -212,7 +271,7 @@ function makeAgent(
     y,
     tx: x,
     ty: y,
-    speed: 1.25 + rand() * 0.55,
+    speed: pickWalkSpeed(rand),
     state: "idle",
     timer: 0.3 + rand() * 1.8,
     // Start facing the camera so the first impression is a row of faces.
@@ -223,7 +282,13 @@ function makeAgent(
     partner: null,
     chase: null,
     chaseAngle: 0,
+    coffee: null,
+    coffeeCooldown:
+      COFFEE_INITIAL_COOLDOWN_MIN + rand() * COFFEE_INITIAL_COOLDOWN_SPAN,
+    hasCoffee: false,
+    cupTimer: 0,
     flight: null,
+    via: [],
     moving: false,
     blocked: 0,
     entering: false,
@@ -255,9 +320,9 @@ export function spawnAgent(
 }
 
 /**
- * Add a visitor at the far edge of the floor and sprint them toward a free
- * spot in the main area. `index` / `total` spread the runners across the far
- * side of the horizon as seen from the default camera.
+ * Add a visitor beyond the edge of the screen and sprint them toward a free
+ * spot in the main area. `offscreenSpawn` receives the chosen spot and returns
+ * a point past the visible frame; without it a far arc is used as a fallback.
  */
 export function spawnArrivingAgent(
   agents: Agent[],
@@ -265,30 +330,74 @@ export function spawnArrivingAgent(
   index: number,
   total: number,
   rand: () => number = Math.random,
+  offscreenSpawn?: (target: { x: number; y: number }) => {
+    x: number;
+    y: number;
+    via?: { x: number; y: number }[];
+  },
 ): Agent {
   const target = pickSpawnPoint(agents, rand);
   const agent = makeAgent(person, agents, rand, target);
-  const slots = Math.max(1, total);
-  const t = (Math.min(Math.max(index, 0), slots - 1) + 0.5) / slots;
-  // Fan out across the far side of the floor (negative z faces the camera).
-  // The arc stays inside the default camera's horizon even at 24 visitors.
-  const sweep = 0.56 * Math.PI;
-  const angle = Math.PI * 1.5 + (t - 0.5) * sweep + (rand() - 0.5) * 0.14;
-  const radius = HORIZON_NEAR + rand() * (HORIZON_FAR - HORIZON_NEAR);
+  const spawn: {
+    x: number;
+    y: number;
+    via?: { x: number; y: number }[];
+  } =
+    offscreenSpawn?.(target) ??
+    (() => {
+    const slots = Math.max(1, total);
+    const t = (Math.min(Math.max(index, 0), slots - 1) + 0.5) / slots;
+    const sweep = 0.56 * Math.PI;
+    const angle = Math.PI * 1.5 + (t - 0.5) * sweep + (rand() - 0.5) * 0.14;
+    const radius = HORIZON_NEAR + rand() * (HORIZON_FAR - HORIZON_NEAR);
+    return { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
+  })();
 
-  agent.x = Math.cos(angle) * radius;
-  agent.y = Math.sin(angle) * radius;
+  agent.x = spawn.x;
+  agent.y = spawn.y;
   agent.tx = target.x;
   agent.ty = target.y;
+  agent.via = spawn.via?.map((point) => ({ ...point })) ?? [];
   agent.state = "arriving";
-  agent.speed = 7.2 + rand() * 1.8;
-  agent.angle = Math.atan2(agent.tx - agent.x, agent.ty - agent.y);
+  // Scale the sprint slightly with distance so far-side arrivals still reach
+  // the group at a similar beat, then drop to a stroll on arrival.
+  const runDistance = Math.hypot(target.x - spawn.x, target.y - spawn.y);
+  agent.speed = Math.max(
+    7.2,
+    Math.min(11.5, runDistance / (4.8 + rand() * 1.2)),
+  );
+  agent.angle = Math.atan2(
+    (agent.via[0]?.x ?? agent.tx) - agent.x,
+    (agent.via[0]?.y ?? agent.ty) - agent.y,
+  );
   agent.timer = 0;
   agent.chase = null;
   agent.bubble = null;
   agent.moving = true;
   agents.push(agent);
   return agent;
+}
+
+/** Drop a chibi out of a coffee run and back into the normal crowd. */
+function stopCoffee(agent: Agent, rand: () => number, cooldown = 10) {
+  agent.coffee = null;
+  agent.state = "idle";
+  agent.partner = null;
+  agent.chase = null;
+  agent.bubble = null;
+  agent.blocked = 0;
+  agent.moving = false;
+  agent.hasCoffee = false;
+  agent.cupTimer = 0;
+  agent.timer = 0.4 + rand() * 0.8;
+  agent.bubbleCooldown = Math.max(agent.bubbleCooldown, 1.5);
+  agent.coffeeCooldown = Math.max(agent.coffeeCooldown, cooldown);
+}
+
+/** If `agent` is on a coffee run, send their companion back to the crowd. */
+function releaseCoffeeMate(agent: Agent, rand: () => number) {
+  const mate = agent.coffee?.mate;
+  if (mate && mate.coffee?.mate === agent) stopCoffee(mate, rand, 10);
 }
 
 /**
@@ -299,6 +408,9 @@ export function removeAgent(agents: Agent[], id: string): Person | null {
   const index = agents.findIndex((agent) => agent.person.id === id);
   if (index === -1) return null;
   const [removed] = agents.splice(index, 1);
+
+  releaseCoffeeMate(removed, Math.random);
+  removed.coffee = null;
 
   const partner = removed.partner;
   if (partner) {
@@ -337,6 +449,13 @@ export function grabAgent(agent: Agent) {
     partner.bubble = null;
     partner.bubbleCooldown = Math.max(partner.bubbleCooldown, 1.5);
   }
+
+  // Grabbing someone mid coffee run breaks off the trip for both.
+  releaseCoffeeMate(agent, Math.random);
+  agent.coffee = null;
+  agent.coffeeCooldown = Math.max(agent.coffeeCooldown, 10);
+  agent.hasCoffee = false;
+  agent.cupTimer = 0;
 
   agent.partner = null;
   agent.chase = null;
@@ -554,6 +673,7 @@ function blocksWalker(other: Agent) {
     other.state === "idle" ||
     other.state === "walk" ||
     other.state === "chat" ||
+    other.state === "coffee" ||
     other.state === "returning" ||
     other.state === "arriving" ||
     (other.state === "thrown" && Boolean(other.flight?.landed))
@@ -645,7 +765,7 @@ function startChat(
 }
 
 /** Finish a conversation for both participants and stagger their next chat. */
-function endChat(agent: Agent, rand: () => number) {
+function endChat(agent: Agent, agents: Agent[], rand: () => number) {
   const partner = agent.partner;
   const hostInvolved = Boolean(agent.person.host || partner?.person.host);
   const idle = (who: Agent) => {
@@ -662,7 +782,221 @@ function endChat(agent: Agent, rand: () => number) {
   };
 
   idle(agent);
+  const bothVisitors = Boolean(
+    partner && !agent.person.host && !partner.person.host,
+  );
   if (partner && partner.partner === agent) idle(partner);
+  if (partner && bothVisitors) {
+    maybeStartCoffeeTrip(agent, partner, agents, rand);
+  }
+}
+
+/** Two chibis finishing a chat sometimes decide to grab a coffee together. */
+function maybeStartCoffeeTrip(
+  a: Agent,
+  b: Agent,
+  agents: Agent[],
+  rand: () => number,
+) {
+  if (a.person.host || b.person.host) return;
+  if (a.coffee || b.coffee || a.partner || b.partner) return;
+  if (a.state !== "idle" || b.state !== "idle") return;
+  if (a.coffeeCooldown > 0 || b.coffeeCooldown > 0) return;
+  // One pair at the machine at a time keeps the trip feeling like a treat.
+  if (agents.some((other) => other.state === "coffee")) return;
+  if (rand() >= COFFEE_CHANCE) return;
+  startCoffeeTrip(a, b, rand);
+}
+
+function startCoffeeTrip(a: Agent, b: Agent, rand: () => number) {
+  const pace = COFFEE_PACE_MIN + rand() * COFFEE_PACE_SPAN;
+  const slotA: 0 | 1 = rand() < 0.5 ? 0 : 1;
+  const slotB: 0 | 1 = slotA === 0 ? 1 : 0;
+  const begin = (who: Agent, mate: Agent, slot: 0 | 1) => {
+    who.coffee = {
+      mate,
+      slot,
+      phase: "to",
+      pace,
+      returnX: who.x,
+      returnY: who.y,
+    };
+    who.state = "coffee";
+    who.partner = null;
+    who.chase = null;
+    who.blocked = 0;
+    who.moving = false;
+    who.hasCoffee = false;
+    who.cupTimer = 0;
+    who.timer = 0;
+  };
+  begin(a, b, slotA);
+  begin(b, a, slotB);
+
+  a.bubble = { text: pickCoffeeLine("invite", rand), ttl: 2.5, delay: 0 };
+  b.bubble = { text: pickCoffeeLine("accept", rand), ttl: 2.5, delay: 0.7 };
+}
+
+/** Both halves of a pair are back in the crowd; keep the cup for a while. */
+function finishCoffeeTrip(
+  agent: Agent,
+  trip: CoffeeTrip,
+  rand: () => number,
+  snapToSpot: boolean,
+) {
+  if (snapToSpot) {
+    agent.x = trip.returnX;
+    agent.y = trip.returnY;
+  }
+  agent.coffee = null;
+  agent.state = "idle";
+  agent.timer = 0.45 + rand() * 0.9;
+  agent.partner = null;
+  agent.chase = null;
+  agent.blocked = 0;
+  agent.moving = false;
+  agent.bubbleCooldown = Math.max(agent.bubbleCooldown, 1.2);
+  if (agent.hasCoffee) {
+    agent.cupTimer = CUP_LINGER_MIN + rand() * CUP_LINGER_SPAN;
+  }
+  agent.coffeeCooldown = Math.max(
+    agent.coffeeCooldown,
+    COFFEE_COOLDOWN_MIN + rand() * COFFEE_COOLDOWN_SPAN,
+  );
+}
+
+/** Walk one side of a two-chibi coffee run: out, wait for the order, back. */
+function updateCoffeeTrip(
+  agent: Agent,
+  agents: Agent[],
+  dt: number,
+  rand: () => number,
+) {
+  const trip = agent.coffee;
+  if (!trip) {
+    agent.state = "idle";
+    return;
+  }
+  const mate = trip.mate;
+  if (mate.coffee?.mate !== agent || mate.state !== "coffee") {
+    stopCoffee(agent, rand, 10);
+    return;
+  }
+
+  if (trip.phase === "to") {
+    const spot = COFFEE_SPOTS[trip.slot];
+    const dx = spot.x - agent.x;
+    const dy = spot.y - agent.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.1) {
+      agent.x = spot.x;
+      agent.y = spot.y;
+      agent.blocked = 0;
+      agent.angle = Math.atan2(
+        COFFEE_MACHINE.x - agent.x,
+        COFFEE_MACHINE.y - agent.y,
+      );
+      const mateTrip = mate.coffee;
+      const mateSpot = COFFEE_SPOTS[mateTrip.slot];
+      if (Math.hypot(mateSpot.x - mate.x, mateSpot.y - mate.y) < 0.12) {
+        // Both at the counter: order and wait for the machine.
+        const wait = COFFEE_WAIT_MIN + rand() * COFFEE_WAIT_SPAN;
+        trip.phase = "waiting";
+        mateTrip.phase = "waiting";
+        agent.timer = wait;
+        mate.timer = wait;
+        agent.bubble = {
+          text: pickCoffeeLine("order", rand),
+          ttl: 2.4,
+          delay: 0.1,
+        };
+      }
+      return;
+    }
+
+    const step = Math.min(dist, trip.pace * dt);
+    const moved = stepWalker(agent, agents, step, Math.atan2(dx, dy));
+    if (moved) {
+      agent.x = moved.x;
+      agent.y = moved.y;
+      agent.animT += step * 3.2;
+      agent.angle = moved.heading;
+      agent.moving = true;
+      agent.blocked = 0;
+    } else {
+      agent.blocked += dt;
+      if (agent.blocked >= COFFEE_STUCK_TIME) {
+        // Couldn't get to the counter; turn around and walk back empty-handed.
+        const mateTrip = mate.coffee;
+        trip.phase = "back";
+        mateTrip.phase = "back";
+        agent.blocked = 0;
+        mate.blocked = 0;
+        agent.bubble = null;
+        mate.bubble = null;
+      }
+    }
+    return;
+  }
+
+  if (trip.phase === "waiting") {
+    agent.angle = Math.atan2(
+      COFFEE_MACHINE.x - agent.x,
+      COFFEE_MACHINE.y - agent.y,
+    );
+    agent.timer -= dt;
+    if (agent.timer <= 0) {
+      const mateTrip = mate.coffee;
+      trip.phase = "back";
+      mateTrip.phase = "back";
+      for (const who of [agent, mate]) {
+        who.hasCoffee = true;
+        who.cupTimer = 0;
+        who.blocked = 0;
+        who.bubbleCooldown =
+          COFFEE_COOLDOWN_MIN + rand() * COFFEE_COOLDOWN_SPAN;
+      }
+      agent.bubble = {
+        text: pickCoffeeLine("pickUp", rand),
+        ttl: 2.4,
+        delay: 0,
+      };
+      mate.bubble = {
+        text: pickCoffeeLine("cheer", rand),
+        ttl: 2.4,
+        delay: 0.85,
+      };
+    }
+    return;
+  }
+
+  // phase === "back": carry the coffees home to where they were chatting.
+  const dx = trip.returnX - agent.x;
+  const dy = trip.returnY - agent.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 0.08) {
+    finishCoffeeTrip(agent, trip, rand, true);
+    return;
+  }
+  const step = Math.min(dist, trip.pace * dt);
+  const moved = stepWalker(agent, agents, step, Math.atan2(dx, dy));
+  if (moved) {
+    agent.x = moved.x;
+    agent.y = moved.y;
+    agent.animT += step * 3.2;
+    agent.angle = moved.heading;
+    agent.moving = true;
+    agent.blocked = 0;
+  } else {
+    agent.blocked += dt;
+    if (
+      agent.blocked >= COFFEE_STUCK_TIME &&
+      Math.hypot(agent.x, agent.y) <= WALK_RADIUS + 0.4
+    ) {
+      // Back near the group and blocked; settle here rather than hover.
+      finishCoffeeTrip(agent, trip, rand, false);
+    }
+  }
 }
 
 function separate(agents: Agent[], pinned: Set<Agent> | null) {
@@ -670,7 +1004,9 @@ function separate(agents: Agent[], pinned: Set<Agent> | null) {
     for (let j = i + 1; j < agents.length; j += 1) {
       const a = agents[i];
       const b = agents[j];
-      if (!isCrowd(a) || !isCrowd(b)) continue;
+      const aMobile = isCrowd(a) || a.state === "coffee";
+      const bMobile = isCrowd(b) || b.state === "coffee";
+      if (!aMobile || !bMobile) continue;
 
       let dx = b.x - a.x;
       let dy = b.y - a.y;
@@ -733,14 +1069,33 @@ export function updateAgents(
     // --- Host entrance: inactive until the landing zoom-out finishes.
     if (agent.entering) continue;
 
-    // --- Running in from the horizon after the host's entrance lands.
+    agent.coffeeCooldown = Math.max(0, agent.coffeeCooldown - dt);
+    if (agent.hasCoffee && !agent.coffee) {
+      agent.cupTimer -= dt;
+      if (agent.cupTimer <= 0) {
+        agent.hasCoffee = false;
+        agent.cupTimer = 0;
+      }
+    }
+
+    // --- Running in from beyond the screen edge after the host lands.
     if (agent.state === "arriving") {
-      const dx = agent.tx - agent.x;
-      const dy = agent.ty - agent.y;
+      const goal = agent.via[0] ?? { x: agent.tx, y: agent.ty };
+      const dx = goal.x - agent.x;
+      const dy = goal.y - agent.y;
       const dist = Math.hypot(dx, dy);
-      if (dist < 0.08) {
+      const reach = agent.via.length > 0 ? 0.35 : 0.08;
+      if (dist < reach) {
+        if (agent.via.length > 0) {
+          agent.via.shift();
+          continue;
+        }
         agent.x = agent.tx;
         agent.y = agent.ty;
+        agent.via = [];
+        // The sprint is only for the run-in; back to a normal stroll now
+        // that they've reached the area.
+        agent.speed = pickWalkSpeed(rand);
         agent.state = "idle";
         agent.timer = 0.25 + rand() * 0.9;
         agent.bubbleCooldown = 0.4 + rand() * 1.4;
@@ -854,6 +1209,13 @@ export function updateAgents(
     }
     agent.bubbleCooldown = Math.max(0, agent.bubbleCooldown - dt);
 
+    // --- Coffee run: walk out in a pair, wait at the machine, walk back.
+    if (agent.state === "coffee") {
+      if (agent.coffee) updateCoffeeTrip(agent, agents, dt, rand);
+      else agent.state = "idle";
+      continue;
+    }
+
     if (agent.state === "walk") {
       const chase = agent.chase;
       if (chase) {
@@ -962,7 +1324,7 @@ export function updateAgents(
       agent.angle = Math.atan2(partner.x - agent.x, partner.y - agent.y);
 
       if (agent.timer <= 0) {
-        endChat(agent, rand);
+        endChat(agent, agents, rand);
       }
       continue;
     }

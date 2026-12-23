@@ -11,6 +11,7 @@ import {
   type CharacterRig,
 } from "./character";
 import type { Look } from "./look";
+import { COFFEE_MACHINE, FLOOR_RADIUS } from "./scene";
 
 export interface WorldPalette {
   backdropTop: string;
@@ -584,7 +585,6 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   // Glossy floor: a real mirror pass so the characters reflect underneath,
   // with the grid and radial fade handled in the shader so the rim blends
   // straight into the backdrop.
-  const FLOOR_RADIUS = 120;
   const mirror = new Reflector(new THREE.CircleGeometry(FLOOR_RADIUS, 128), {
     clipBias: 0.003,
     textureWidth: 1024,
@@ -640,8 +640,8 @@ export function createWorld(canvas: HTMLCanvasElement): World {
 
   // A retro espresso machine sits just outside the walking ring on the left.
   const coffeeMachine = buildCoffeeMachine();
-  coffeeMachine.position.set(-11.2, 0, -5.2);
-  coffeeMachine.rotation.y = 0.42;
+  coffeeMachine.position.set(COFFEE_MACHINE.x, 0, COFFEE_MACHINE.y);
+  coffeeMachine.rotation.y = COFFEE_MACHINE.rotation;
   scene.add(coffeeMachine);
 
   const characters = new Map<string, CharacterRig>();

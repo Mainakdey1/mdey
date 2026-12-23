@@ -32,6 +32,8 @@ export const RELATION_LINES: Record<Relation, string[]> = {
     "we should do this more",
     "you never text back",
     "remember that trip?",
+    "Come online",
+    
   ],
   family: [
     "did you eat?",
@@ -44,6 +46,8 @@ export const RELATION_LINES: Record<Relation, string[]> = {
     "deploy is green",
     "who broke staging?",
     "review my PR?",
+    "work from home tomorrow lessgo", 
+    "Coffee break needed"
   ],
   classmate: [
     "did you finish the assignment?",
@@ -59,6 +63,32 @@ export const RELATION_LINES: Record<Relation, string[]> = {
   ],
   other: ["hey stranger", "small internet, huh"],
 };
+
+export const COFFEE_LINES = {
+  invite: [
+    "coffee break?",
+    "want to grab a coffee?",
+    "espresso run?",
+    "coffee? my treat",
+  ],
+  accept: ["i'm in", "yes please", "needed this", "let's go"],
+  order: [
+    "two coffees, please",
+    "one sugar, right?",
+    "make it a double",
+    "extra hot, please",
+  ],
+  pickUp: ["got mine", "that smells great", "finally, coffee", "back in a sec"],
+  cheer: ["cheers", "worth the walk", "much better", "caffeine acquired"],
+} as const;
+
+export function pickCoffeeLine(
+  kind: keyof typeof COFFEE_LINES,
+  rand: () => number = Math.random,
+) {
+  const lines = COFFEE_LINES[kind];
+  return lines[Math.floor(rand() * lines.length)];
+}
 
 export function pickLine(
   relation: Relation,

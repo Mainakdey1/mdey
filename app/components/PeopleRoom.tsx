@@ -17,6 +17,10 @@ import {
   supportPointsForLook,
   type CharacterRig,
 } from "../lib/room/character";
+import {
+  offscreenArrivalPoint,
+  type ArrivalView,
+} from "../lib/room/arrival";
 import { createWorld, type World } from "../lib/room/world";
 import {
   CHARACTER_HOLD_HEIGHT,
@@ -250,9 +254,29 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     };
 
     // Visitors are queued while the host is still in the air; once he lands
-    // they sprint in from the horizon toward free spots around the floor.
+    // they sprint in from just outside the screen border toward free spots.
     const spawnVisitorList = (visitors: Person[]) => {
       if (visitors.length === 0) return;
+      // During the landing zoom the camera is still flying, so arrivals are
+      // placed relative to where the overview will settle. Afterwards the
+      // current orbit view is respected so newcomers still enter off-screen.
+      const settledView: ArrivalView = (() => {
+        const base = world.defaultView();
+        if (phaseRef.current === "entered" && world.controls.enabled) {
+          return {
+            position: world.camera.position.clone(),
+            target: world.controls.target.clone(),
+            fov: world.camera.fov,
+            aspect: world.camera.aspect,
+          };
+        }
+        return {
+          position: base.position,
+          target: base.target,
+          fov: world.camera.fov,
+          aspect: world.camera.aspect,
+        };
+      })();
       visitors.forEach((person, index) => {
         if (agents.some((agent) => agent.person.id === person.id)) return;
         const agent = spawnArrivingAgent(
@@ -260,6 +284,15 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
           person,
           index,
           visitors.length,
+          Math.random,
+          (target) =>
+            offscreenArrivalPoint(
+              settledView,
+              index,
+              visitors.length,
+              Math.random,
+              target,
+            ),
         );
         const rig = world.addCharacter(person.id, lookForPerson(person));
         rig.group.position.set(agent.x, 0, agent.y);
@@ -402,6 +435,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       for (const agent of agents) {
         const rig = rigs.get(agent.person.id);
         if (!rig) continue;
+        rig.cup.visible = agent.hasCoffee;
 
         const hostEntrance = hostEntranceActive && agent === hostAgent;
         const flight = agent.flight;
@@ -471,7 +505,8 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
 
         const sprinting = agent.state === "arriving" && agent.moving;
         const walking =
-          (agent.state === "walk" && agent.moving) ||
+          ((agent.state === "walk" || agent.state === "coffee") &&
+            agent.moving) ||
           sprinting ||
           (returning &&
             flight !== null &&
@@ -547,6 +582,10 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
           rig.rightLeg.rotation.set(-swing, 0, 0);
           rig.leftArm.rotation.set(-swing * armSwing, 0, -armOut);
           rig.rightArm.rotation.set(swing * armSwing, 0, armOut);
+          if (agent.hasCoffee) {
+            // Hold the takeaway cup steady in front while strolling with it.
+            rig.rightArm.rotation.set(-1.05, 0, 0.2);
+          }
           rig.body.position.y = walking
             ? Math.abs(Math.sin(agent.animT * 2.6)) *
               (sprinting ? 0.085 : 0.035)
@@ -1005,29 +1044,25 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     : null;
   const ownSelected = Boolean(mine && selected && selected.id === mine.id);
   const full = serviceAvailable && visitorCount >= visitorLimit;
-  const createLabel = !rosterLoaded
-    ? "Loading visitors…"
-    : mine
-      ? "Your chibi"
-      : registrationOpen
-        ? "Create your chibi"
-        : full
-          ? "Space is full"
-          : "Registration unavailable";
+  const createLabel = mine
+    ? "Your chibi"
+    : registrationOpen
+      ? "Create your chibi"
+      : full
+        ? "Space is full"
+        : "Registration unavailable";
   const createDisabled =
-    phase !== "entered" || !rosterLoaded || (!mine && !registrationOpen);
+    phase !== "entered" || (!mine && !registrationOpen);
   const createTitle =
     phase !== "entered"
       ? "Mainak is dropping in…"
-      : !rosterLoaded
-        ? "Loading visitor chibis…"
-        : mine
-          ? "Open your chibi"
-          : registrationOpen
-            ? "Register a chibi for this browser"
-            : full
-              ? "The space has reached its visitor limit."
-              : "Visitor registration is not configured right now.";
+      : mine
+        ? "Open your chibi"
+        : registrationOpen
+          ? "Register a chibi for this browser"
+          : full
+            ? "The space has reached its visitor limit."
+            : "Visitor registration is not configured right now.";
 
   const handleCreateClick = () => {
     if (mine) {
@@ -1097,15 +1132,17 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       {/* Minimal full-screen header */}
       <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-end gap-3 p-3 sm:p-5">
         <div className="pointer-events-auto flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleCreateClick}
-            disabled={createDisabled}
-            title={createTitle}
-            className="flex items-center gap-2 rounded-full border border-white/20 bg-white/90 px-3.5 py-2 text-xs font-semibold text-[#0b0f16] transition hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/10 disabled:text-white/40 disabled:backdrop-blur-md"
-          >
-            {createLabel}
-          </button>
+          {rosterLoaded && (
+            <button
+              type="button"
+              onClick={handleCreateClick}
+              disabled={createDisabled}
+              title={createTitle}
+              className="flex items-center gap-2 rounded-full border border-white/20 bg-white/90 px-3.5 py-2 text-xs font-semibold text-[#0b0f16] transition hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/10 disabled:text-white/40 disabled:backdrop-blur-md"
+            >
+              {createLabel}
+            </button>
+          )}
           {onExit && (
             <button
               type="button"

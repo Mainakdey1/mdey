@@ -17,6 +17,8 @@ export interface CharacterRig {
   rightArm: THREE.Group;
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
+  /** Takeaway cup held on a coffee run; hidden until picked up. */
+  cup: THREE.Group;
 }
 
 const BOX = new THREE.BoxGeometry(1, 1, 1);
@@ -308,7 +310,22 @@ export function buildCharacter(look: Look): CharacterRig {
       break;
   }
 
-  return { group, body, head, leftArm, rightArm, leftLeg, rightLeg };
+  // A little takeaway cup for coffee runs, hidden until it's picked up.
+  const cup = new THREE.Group();
+  const cupPaper = material("#f7f3ea", { roughness: 0.55 });
+  const cupSleeve = material("#b23a34", { roughness: 0.65 });
+  const cupCoffee = material("#3a2215", { roughness: 0.7 });
+  cup.add(box(0.17, 0.2, 0.17, cupPaper, 0, 0.1, 0, true));
+  cup.add(box(0.176, 0.07, 0.176, cupSleeve, 0, 0.1, 0, true));
+  cup.add(box(0.15, 0.018, 0.15, cupCoffee, 0, 0.204, 0));
+  cup.add(box(0.05, 0.09, 0.03, cupPaper, 0.1, 0.11, 0, true));
+  // Rides at the hand and counter-rotates the carrying pose so it stays upright.
+  cup.position.set(0, -0.58, 0.02);
+  cup.rotation.x = 1.05;
+  cup.visible = false;
+  rightArm.add(cup);
+
+  return { group, body, head, leftArm, rightArm, leftLeg, rightLeg, cup };
 }
 
 interface LimbPose {
@@ -422,14 +439,21 @@ export function supportPointsForLook(look: Look): SupportPoint[] {
     rig.head.rotation.set(pose.headX, 0, pose.headZ);
     rig.group.updateMatrixWorld(true);
 
-    rig.group.traverse((object) => {
-      if (!(object instanceof THREE.Mesh)) return;
-      const position = object.geometry.getAttribute("position");
-      for (let i = 0; i < position.count; i += 1) {
-        vertex.fromBufferAttribute(position, i).applyMatrix4(object.matrixWorld);
-        source.push(vertex.clone());
+    // Hidden props (like the takeaway cup) must not inflate the hull.
+    const collectVisible = (object: THREE.Object3D) => {
+      if (!object.visible) return;
+      if (object instanceof THREE.Mesh) {
+        const position = object.geometry.getAttribute("position");
+        for (let i = 0; i < position.count; i += 1) {
+          vertex
+            .fromBufferAttribute(position, i)
+            .applyMatrix4(object.matrixWorld);
+          source.push(vertex.clone());
+        }
       }
-    });
+      for (const child of object.children) collectVisible(child);
+    };
+    collectVisible(rig.group);
   }
 
   const hull = new ConvexGeometry(source);

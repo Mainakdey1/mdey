@@ -123,9 +123,6 @@ export default function PersonProfile({
           <span aria-hidden="true">←</span>
           Back to the space
         </button>
-        <span className="hidden text-[11px] tracking-[0.28em] text-white/35 uppercase sm:block">
-          People of mdeyOS
-        </span>
       </header>
 
       <main className="relative mx-auto flex w-full max-w-6xl flex-1 flex-col items-center justify-center gap-6 px-6 py-6 sm:flex-row sm:gap-16 sm:px-10">

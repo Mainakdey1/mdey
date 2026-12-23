@@ -6,6 +6,12 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { Relation } from "./people";
 import type { Gender } from "./room/look";
 import {
+  CHAT_COOLDOWN_SECONDS,
+  CHAT_IP_PER_TEN_MINUTES,
+  CHAT_PAGE_SIZE,
+  CHAT_VISITOR_PER_MINUTE,
+} from "./peopleChat";
+import {
   RATE_LIMIT_MAX,
   RATE_LIMIT_WINDOW_HOURS,
   VISITOR_LIMIT,
@@ -20,6 +26,17 @@ export interface VisitorRow {
   fun_fact: string;
   gender: Gender;
   seed: number;
+  /** Custom look jsonb from Postgres; null means derive it from the seed. */
+  look: unknown;
+}
+
+export interface ChatMessageRow {
+  id: string;
+  visitor_id: string | null;
+  author_name: string;
+  author_exists: boolean;
+  body: string;
+  created_at: string;
 }
 
 export const VISITOR_COOKIE = "mdey_chibi";
@@ -45,7 +62,7 @@ export async function listVisitorRows(): Promise<VisitorRow[]> {
   const sql = getSql();
   if (!sql) return [];
   const rows = await sql`
-    select id, name, relation, fun_fact, gender, seed
+    select id, name, relation, fun_fact, gender, seed, look
     from visitor_chibis
     order by created_at desc
     limit ${VISITOR_LIMIT}
@@ -67,7 +84,7 @@ export async function findVisitorByHash(
   const sql = getSql();
   if (!sql) return null;
   const rows = await sql`
-    select id, name, relation, fun_fact, gender, seed
+    select id, name, relation, fun_fact, gender, seed, look
     from visitor_chibis
     where browser_hash = ${browserHash}
     limit 1
@@ -96,14 +113,15 @@ export async function insertVisitor(params: {
   const sql = getSql();
   if (!sql) return null;
   const { browserHash, ipHash, input } = params;
+  const look = input.look ? JSON.stringify(input.look) : null;
   const rows = await sql`
     insert into visitor_chibis
-      (browser_hash, name, relation, fun_fact, gender, seed, ip_hash)
+      (browser_hash, name, relation, fun_fact, gender, seed, look, ip_hash)
     values
       (${browserHash}, ${input.name}, ${input.relation}, ${input.funFact},
-       ${input.gender}, ${input.seed}, ${ipHash})
+       ${input.gender}, ${input.seed}, ${look}::jsonb, ${ipHash})
     on conflict (browser_hash) do nothing
-    returning id, name, relation, fun_fact, gender, seed
+    returning id, name, relation, fun_fact, gender, seed, look
   `;
   return (rows[0] as unknown as VisitorRow | undefined) ?? null;
 }
@@ -115,15 +133,17 @@ export async function updateVisitor(
 ): Promise<VisitorRow | null> {
   const sql = getSql();
   if (!sql) return null;
+  const look = input.look ? JSON.stringify(input.look) : null;
   const rows = await sql`
     update visitor_chibis
     set name = ${input.name},
         relation = ${input.relation},
         fun_fact = ${input.funFact},
         gender = ${input.gender},
+        look = coalesce(${look}::jsonb, look),
         updated_at = now()
     where browser_hash = ${browserHash}
-    returning id, name, relation, fun_fact, gender, seed
+    returning id, name, relation, fun_fact, gender, seed, look
   `;
   return (rows[0] as unknown as VisitorRow | undefined) ?? null;
 }
@@ -138,6 +158,98 @@ export async function deleteVisitor(browserHash: string): Promise<boolean> {
     returning id
   `;
   return rows.length > 0;
+}
+
+/* -------------------------------- room chat ------------------------------- */
+
+const CHAT_SELECT = `
+  select m.id::text as id,
+         m.visitor_id::text as visitor_id,
+         coalesce(v.name, m.author_name) as author_name,
+         (v.id is not null) as author_exists,
+         m.body,
+         to_char(
+           m.created_at at time zone 'utc',
+           'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'
+         ) as created_at
+  from chat_messages m
+  left join visitor_chibis v on v.id = m.visitor_id
+`;
+
+/** Latest CHAT_PAGE_SIZE messages, or messages after a cursor, oldest first. */
+export async function listChatMessages(
+  afterId: string | null,
+): Promise<ChatMessageRow[]> {
+  const sql = getSql();
+  if (!sql) return [];
+
+  if (afterId) {
+    const rows = await sql.query(
+      `${CHAT_SELECT}
+       where m.id > $1::bigint
+       order by m.id asc
+       limit $2`,
+      [afterId, CHAT_PAGE_SIZE],
+    );
+    return rows as unknown as ChatMessageRow[];
+  }
+
+  const rows = await sql.query(
+    `${CHAT_SELECT}
+     order by m.id desc
+     limit $1`,
+    [CHAT_PAGE_SIZE],
+  );
+  return (rows as unknown as ChatMessageRow[]).reverse();
+}
+
+/**
+ * Insert a chat message for a verified visitor when all rate limits allow it.
+ * Returns null when a limit blocks the insert (or the visitor vanished).
+ */
+export async function insertChatMessage(params: {
+  visitorId: string;
+  body: string;
+  ipHash: string;
+}): Promise<ChatMessageRow | null> {
+  const sql = getSql();
+  if (!sql) return null;
+  const { visitorId, body, ipHash } = params;
+
+  const rows = await sql`
+    insert into chat_messages (visitor_id, author_name, body, ip_hash)
+    select v.id, v.name, ${body}, ${ipHash}
+    from visitor_chibis v
+    where v.id = ${visitorId}::uuid
+      and not exists (
+        select 1 from chat_messages
+        where visitor_id = v.id
+          and created_at > now() - make_interval(secs => ${CHAT_COOLDOWN_SECONDS})
+      )
+      and (
+        select count(*) from chat_messages
+        where visitor_id = v.id
+          and created_at > now() - make_interval(secs => 60)
+      ) < ${CHAT_VISITOR_PER_MINUTE}
+      and (
+        select count(*) from chat_messages
+        where ip_hash = ${ipHash}
+          and created_at > now() - make_interval(secs => 600)
+      ) < ${CHAT_IP_PER_TEN_MINUTES}
+    returning id::text as id,
+              visitor_id::text as visitor_id,
+              author_name,
+              body,
+              to_char(
+                created_at at time zone 'utc',
+                'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'
+              ) as created_at
+  `;
+
+  const row = rows[0] as
+    | Omit<ChatMessageRow, "author_exists">
+    | undefined;
+  return row ? { ...row, author_exists: true } : null;
 }
 
 /* ----------------------------- browser identity --------------------------- */

@@ -11,7 +11,13 @@ import {
   type CharacterRig,
 } from "./character";
 import type { Look } from "./look";
-import { COFFEE_MACHINE, FLOOR_RADIUS } from "./scene";
+import {
+  COFFEE_MACHINE,
+  FLOOR_RADIUS,
+  PLANT_ROW,
+  PLANT_ROW_POTS,
+  VENDING_MACHINE,
+} from "./scene";
 
 export interface WorldPalette {
   backdropTop: string;
@@ -75,6 +81,10 @@ export interface World {
   controls: OrbitControls;
   raycaster: THREE.Raycaster;
   characterGroups: THREE.Group[];
+  /** Invisible hit boxes around each potted plant, for click picking. */
+  plantPickTargets: THREE.Object3D[];
+  /** Invisible hit box around the vending machine, for click picking. */
+  vendingPickTargets: THREE.Object3D[];
   width: number;
   height: number;
   /**
@@ -91,8 +101,46 @@ export interface World {
   /** Default un-orbited camera pose for the current aspect ratio. */
   defaultView(): { position: THREE.Vector3; target: THREE.Vector3 };
   resize(width: number, height: number): void;
+  /** Eject a can from the vending machine; returns its id and landing spot. */
+  dispenseCan(): { id: number; floorX: number; floorY: number };
+  /** Remove a dispensed can (picked up by a chibi or cleaned up). */
+  collectCan(id: number): void;
+  /** Advance small world props such as falling soda cans. */
+  update(dt: number): void;
   render(): void;
   dispose(): void;
+}
+
+interface ActiveCan {
+  id: number;
+  group: THREE.Group;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  spin: number;
+  floorX: number;
+  floorY: number;
+  bounces: number;
+  resting: boolean;
+}
+
+const CAN_REST_Y = 0.14;
+const CAN_START_HEIGHT = 0.62;
+const CAN_FLIGHT_TIME = 0.55;
+const CAN_GRAVITY = 11.5;
+
+/** Dispose every mesh geometry and material inside a temporary prop group. */
+function disposeObjectGroup(group: THREE.Group) {
+  group.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    object.geometry.dispose();
+    const material = object.material;
+    if (Array.isArray(material)) material.forEach((item) => item.dispose());
+    else material.dispose();
+  });
 }
 
 /** Dispose a character rig's own materials and non-shared geometries. */
@@ -495,6 +543,519 @@ function buildCoffeeMachine(): THREE.Group {
   return group;
 }
 
+function propMaterial(
+  color: string,
+  options: THREE.MeshStandardMaterialParameters = {},
+) {
+  return new THREE.MeshStandardMaterial({
+    color,
+    roughness: 0.62,
+    metalness: 0.08,
+    ...options,
+  });
+}
+
+function addPropPart(
+  group: THREE.Group,
+  geometry: THREE.BufferGeometry,
+  material: THREE.Material,
+  x: number,
+  y: number,
+  z: number,
+  rotation?: [number, number, number],
+) {
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.set(x, y, z);
+  if (rotation) mesh.rotation.set(...rotation);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  group.add(mesh);
+  return mesh;
+}
+
+/**
+ * Retro snack-and-drink vending machine, built from primitives to match the
+ * espresso machine beside it. Local origin is at floor level, front faces +Z.
+ */
+function buildVendingMachine(): THREE.Group {
+  const group = new THREE.Group();
+
+  const cream = propMaterial("#dfe3e2", { roughness: 0.5, metalness: 0.1 });
+  const blue = propMaterial("#2d5f8a", { roughness: 0.48, metalness: 0.16 });
+  const blueDark = propMaterial("#1d3c59", { roughness: 0.55, metalness: 0.2 });
+  const chrome = propMaterial("#d5dbe1", { roughness: 0.22, metalness: 0.9 });
+  const steel = propMaterial("#a3acb4", { roughness: 0.34, metalness: 0.82 });
+  const dark = propMaterial("#20252b", { roughness: 0.52, metalness: 0.3 });
+  const interior = propMaterial("#141a21", { roughness: 0.7, metalness: 0.1 });
+  const glass = propMaterial("#d8ecf3", {
+    roughness: 0.12,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0.22,
+    depthWrite: false,
+  });
+  const signGlow = propMaterial("#fff0bd", {
+    roughness: 0.4,
+    metalness: 0.02,
+    emissive: new THREE.Color("#ffd166"),
+    emissiveIntensity: 0.85,
+  });
+  const displayGlow = propMaterial("#7dffb0", {
+    roughness: 0.4,
+    emissive: new THREE.Color("#3bd67a"),
+    emissiveIntensity: 1.2,
+  });
+  const ledRed = propMaterial("#ff5d5d", {
+    roughness: 0.4,
+    emissive: new THREE.Color("#ff3b3b"),
+    emissiveIntensity: 1.1,
+  });
+  const canMaterials = [
+    propMaterial("#e4574f", { roughness: 0.36, metalness: 0.5 }),
+    propMaterial("#f2b544", { roughness: 0.36, metalness: 0.5 }),
+    propMaterial("#43b3a0", { roughness: 0.36, metalness: 0.5 }),
+    propMaterial("#8a73e8", { roughness: 0.36, metalness: 0.5 }),
+    propMaterial("#f08a4b", { roughness: 0.36, metalness: 0.5 }),
+    propMaterial("#e27aa8", { roughness: 0.36, metalness: 0.5 }),
+    propMaterial("#4d9be6", { roughness: 0.36, metalness: 0.5 }),
+  ];
+  const label = propMaterial("#f4f0e6", { roughness: 0.6 });
+
+  const part = (
+    geometry: THREE.BufferGeometry,
+    material: THREE.Material,
+    x: number,
+    y: number,
+    z: number,
+    rotation?: [number, number, number],
+  ) => addPropPart(group, geometry, material, x, y, z, rotation);
+
+  // Kick plate, feet, and lower cabinet holding the delivery bin.
+  part(new THREE.BoxGeometry(1.9, 0.12, 1.02), dark, 0, 0.06, -0.02);
+  part(new THREE.BoxGeometry(1.86, 0.72, 0.96), cream, 0, 0.48, -0.04);
+  part(new THREE.BoxGeometry(1.9, 0.05, 1.0), chrome, 0, 0.86, -0.04);
+
+  // Upper cabinet with a bold blue front panel and chrome cap.
+  part(new THREE.BoxGeometry(1.86, 1.58, 0.9), cream, 0, 1.66, -0.06);
+  part(new THREE.BoxGeometry(1.78, 1.5, 0.08), blue, 0, 1.66, 0.42);
+  part(new THREE.BoxGeometry(1.92, 0.1, 0.98), chrome, 0, 2.5, -0.06);
+  part(new THREE.BoxGeometry(1.84, 0.05, 0.92), blueDark, 0, 2.44, -0.06);
+  part(new THREE.BoxGeometry(1.86, 0.05, 0.94), blueDark, 0, 0.9, -0.04);
+
+  // Glowing marquee above the window with a little three-bar logo.
+  part(new THREE.BoxGeometry(1.42, 0.28, 0.05), signGlow, -0.06, 2.22, 0.47);
+  part(new THREE.BoxGeometry(1.5, 0.34, 0.035), chrome, -0.06, 2.22, 0.455);
+  part(new THREE.BoxGeometry(0.12, 0.15, 0.025), ledRed, -0.42, 2.22, 0.502);
+  part(new THREE.BoxGeometry(0.12, 0.15, 0.025), canMaterials[2], -0.26, 2.22, 0.502);
+  part(new THREE.BoxGeometry(0.12, 0.15, 0.025), canMaterials[1], -0.1, 2.22, 0.502);
+  part(new THREE.BoxGeometry(0.05, 0.05, 0.025), dark, 0.06, 2.27, 0.502);
+  part(new THREE.BoxGeometry(0.05, 0.05, 0.025), dark, 0.06, 2.17, 0.502);
+  part(new THREE.BoxGeometry(0.05, 0.05, 0.025), dark, 0.16, 2.22, 0.502);
+
+  // Display window: dark interior, glass, shelves, and rows of snacks.
+  const windowX = -0.3;
+  const windowY = 1.44;
+  const windowW = 1.14;
+  const windowH = 1.04;
+  part(new THREE.BoxGeometry(windowW + 0.08, windowH + 0.08, 0.05), chrome, windowX, windowY, 0.462);
+  part(new THREE.BoxGeometry(windowW, windowH, 0.04), interior, windowX, windowY, 0.47);
+
+  const rows = 4;
+  const cols = 5;
+  const shelfBase = 0.95;
+  const rowGap = 0.245;
+  const colGap = 0.205;
+  for (let row = 0; row < rows; row += 1) {
+    const shelfY = shelfBase + row * rowGap;
+    part(new THREE.BoxGeometry(windowW, 0.024, 0.2), steel, windowX, shelfY, 0.435);
+    part(new THREE.BoxGeometry(windowW, 0.014, 0.02), label, windowX, shelfY + 0.004, 0.548);
+    for (let col = 0; col < cols; col += 1) {
+      const canX = windowX - ((cols - 1) / 2) * colGap + col * colGap;
+      const material = canMaterials[(row * 3 + col * 2) % canMaterials.length];
+      const bottle = (row + col) % 4 === 3;
+      if (bottle) {
+        part(
+          new THREE.CylinderGeometry(0.06, 0.068, 0.15, 12),
+          material,
+          canX,
+          shelfY + 0.088,
+          0.425,
+        );
+        part(
+          new THREE.CylinderGeometry(0.028, 0.045, 0.06, 10),
+          material,
+          canX,
+          shelfY + 0.19,
+          0.425,
+        );
+        part(
+          new THREE.CylinderGeometry(0.03, 0.03, 0.025, 10),
+          chrome,
+          canX,
+          shelfY + 0.232,
+          0.425,
+        );
+      } else {
+        const can = part(
+          new THREE.CylinderGeometry(0.072, 0.072, 0.18, 14),
+          material,
+          canX,
+          shelfY + 0.112,
+          0.425,
+        );
+        can.rotation.y = col * 0.7;
+        part(
+          new THREE.CylinderGeometry(0.06, 0.06, 0.012, 12),
+          chrome,
+          canX,
+          shelfY + 0.208,
+          0.425,
+        );
+        // A pale band around the middle of each can.
+        part(
+          new THREE.CylinderGeometry(0.0735, 0.0735, 0.045, 14),
+          label,
+          canX,
+          shelfY + 0.112,
+          0.425,
+        );
+      }
+    }
+  }
+  const pane = part(new THREE.BoxGeometry(windowW + 0.02, windowH + 0.02, 0.02), glass, windowX, windowY, 0.532);
+  pane.renderOrder = 2;
+
+  // Right-hand control column: display, keypad, coin slot and return.
+  const panelX = 0.61;
+  part(new THREE.BoxGeometry(0.5, 1.1, 0.06), blueDark, panelX, 1.47, 0.462);
+  part(new THREE.BoxGeometry(0.3, 0.12, 0.05), dark, panelX, 1.86, 0.49);
+  part(new THREE.BoxGeometry(0.23, 0.065, 0.03), displayGlow, panelX, 1.86, 0.517);
+  for (let row = 0; row < 4; row += 1) {
+    for (let col = 0; col < 3; col += 1) {
+      part(
+        new THREE.BoxGeometry(0.085, 0.06, 0.04),
+        (row + col) % 3 === 2 ? canMaterials[1] : label,
+        panelX - 0.13 + col * 0.13,
+        1.68 - row * 0.1,
+        0.5,
+      );
+    }
+  }
+  part(new THREE.BoxGeometry(0.18, 0.25, 0.05), chrome, panelX, 1.15, 0.49);
+  part(new THREE.BoxGeometry(0.035, 0.13, 0.03), dark, panelX, 1.17, 0.52);
+  part(new THREE.BoxGeometry(0.14, 0.045, 0.03), ledRed, panelX, 1.06, 0.52);
+  part(new THREE.BoxGeometry(0.2, 0.14, 0.06), dark, panelX, 0.99, 0.49);
+  part(new THREE.BoxGeometry(0.16, 0.025, 0.05), steel, panelX, 0.98, 0.52);
+
+  // Recessed delivery bin with a hinged chrome flap.
+  const binY = 0.57;
+  part(new THREE.BoxGeometry(1.34, 0.34, 0.05), blueDark, 0, binY, 0.465);
+  part(new THREE.BoxGeometry(1.22, 0.24, 0.06), interior, 0, binY, 0.485);
+  const flap = part(
+    new THREE.BoxGeometry(1.24, 0.25, 0.035),
+    chrome,
+    0,
+    binY + 0.065,
+    0.526,
+    [-0.16, 0, 0],
+  );
+  flap.castShadow = true;
+  part(new THREE.BoxGeometry(1.3, 0.035, 0.06), steel, 0, binY + 0.185, 0.515);
+  part(new THREE.BoxGeometry(0.34, 0.05, 0.035), dark, 0, binY + 0.142, 0.575);
+
+  // Side vents and a little pixel-stripe decal on both flanks.
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 3; i += 1) {
+      part(
+        new THREE.BoxGeometry(0.04, 0.26, 0.05),
+        blueDark,
+        side * 0.935,
+        1.55 + i * 0.16,
+        0.12,
+      );
+    }
+    part(
+      new THREE.BoxGeometry(0.04, 0.1, 0.46),
+      canMaterials[2],
+      side * 0.935,
+      1.24,
+      -0.08,
+    );
+    part(
+      new THREE.BoxGeometry(0.04, 0.1, 0.3),
+      canMaterials[1],
+      side * 0.935,
+      1.12,
+      -0.16,
+    );
+  }
+
+  return group;
+}
+
+/** Chunky soda can that pops out of the vending machine and bounces to rest. */
+function buildDrinkCan(): THREE.Group {
+  const group = new THREE.Group();
+  const teal = propMaterial("#2ec4b6", { roughness: 0.32, metalness: 0.55 });
+  const cream = propMaterial("#f7f3ea", { roughness: 0.42, metalness: 0.18 });
+  const coral = propMaterial("#ff6b8a", { roughness: 0.36, metalness: 0.42 });
+  const metal = propMaterial("#cfd8df", { roughness: 0.2, metalness: 0.9 });
+  const dark = propMaterial("#24313d", { roughness: 0.5, metalness: 0.45 });
+
+  const part = (
+    geometry: THREE.BufferGeometry,
+    material: THREE.Material,
+    x: number,
+    y: number,
+    z: number,
+    rotation?: [number, number, number],
+  ) => addPropPart(group, geometry, material, x, y, z, rotation);
+
+  // Body, cream label band with a coral stripe, and chrome top/bottom rims.
+  part(new THREE.CylinderGeometry(0.086, 0.086, 0.255, 18), teal, 0, 0, 0);
+  part(new THREE.CylinderGeometry(0.088, 0.088, 0.085, 18), cream, 0, 0.01, 0);
+  part(new THREE.CylinderGeometry(0.089, 0.089, 0.028, 18), coral, 0, 0.01, 0);
+  part(new THREE.CylinderGeometry(0.092, 0.086, 0.02, 18), metal, 0, 0.1375, 0);
+  part(new THREE.CylinderGeometry(0.086, 0.092, 0.02, 18), metal, 0, -0.1375, 0);
+  part(new THREE.BoxGeometry(0.05, 0.014, 0.045), metal, 0.02, 0.155, 0);
+  part(new THREE.BoxGeometry(0.026, 0.02, 0.03), dark, -0.03, 0.155, 0);
+
+  group.traverse((object) => {
+    if (object instanceof THREE.Mesh) {
+      object.castShadow = true;
+      object.receiveShadow = true;
+    }
+  });
+  return group;
+}
+
+/** One potted plant in the back row (its plant group is positioned by caller). */
+function addPottedPlant(
+  group: THREE.Group,
+  variant: number,
+): void {
+  const terracotta = propMaterial("#b56a4c", { roughness: 0.82, metalness: 0.02 });
+  const terracottaRim = propMaterial("#c97d5e", { roughness: 0.78, metalness: 0.02 });
+  const ceramicDark = propMaterial("#3d4854", { roughness: 0.46, metalness: 0.2 });
+  const ceramicCream = propMaterial("#d7d0c2", { roughness: 0.62, metalness: 0.04 });
+  const soil = propMaterial("#3a2a20", { roughness: 0.95, metalness: 0 });
+  const greens = [
+    propMaterial("#3f8c59", { roughness: 0.82, metalness: 0.02 }),
+    propMaterial("#2f7249", { roughness: 0.84, metalness: 0.02 }),
+    propMaterial("#5ea96d", { roughness: 0.8, metalness: 0.02 }),
+    propMaterial("#78bd7d", { roughness: 0.78, metalness: 0.02 }),
+  ];
+  const stem = propMaterial("#5a4330", { roughness: 0.88, metalness: 0.02 });
+  const petalMats = [
+    propMaterial("#ff9f68", { roughness: 0.62, metalness: 0.02 }),
+    propMaterial("#ff8fb1", { roughness: 0.62, metalness: 0.02 }),
+    propMaterial("#ffd166", { roughness: 0.62, metalness: 0.02 }),
+  ];
+
+  const part = (
+    geometry: THREE.BufferGeometry,
+    material: THREE.Material,
+    x: number,
+    y: number,
+    z: number,
+    rotation?: [number, number, number],
+  ) => addPropPart(group, geometry, material, x, y, z, rotation);
+
+  const darkPot = variant === 1 || variant === 4;
+  const potMat = darkPot
+    ? ceramicDark
+    : variant === 2
+      ? ceramicCream
+      : terracotta;
+  const potRimMat = darkPot
+    ? ceramicDark
+    : variant === 2
+      ? ceramicCream
+      : terracottaRim;
+  const rimR = variant === 2 ? 0.46 : 0.42;
+  const baseR = variant === 2 ? 0.34 : 0.3;
+  const potH = variant === 2 ? 0.72 : 0.54;
+
+  // Saucer, tapered pot, chunky rolled rim and soil.
+  part(new THREE.CylinderGeometry(rimR + 0.08, rimR + 0.1, 0.05, 22), potMat, 0, 0.025, 0);
+  part(new THREE.CylinderGeometry(rimR - 0.02, baseR, potH, 22), potMat, 0, 0.05 + potH / 2, 0);
+  part(new THREE.CylinderGeometry(rimR + 0.035, rimR + 0.02, 0.11, 22), potRimMat, 0, 0.05 + potH - 0.03, 0);
+  part(new THREE.CylinderGeometry(rimR - 0.05, rimR - 0.05, 0.03, 20), soil, 0, 0.05 + potH + 0.015, 0);
+
+  const top = 0.05 + potH + 0.03;
+
+  if (variant === 0) {
+    // Snake plant: tall upright sword leaves in two green tones.
+    const blades: [number, number, number, number, number][] = [
+      [-0.14, 0.04, 1.48, 0.4, 0],
+      [0.12, 0.06, 1.74, -0.3, 0.1],
+      [0.02, -0.12, 1.3, 0.15, -0.45],
+      [-0.2, -0.16, 1.06, 0.55, -0.3],
+      [0.22, -0.14, 1.16, -0.6, -0.2],
+      [-0.02, 0.14, 0.98, 0.2, 0.55],
+      [0.26, 0.16, 0.84, -0.5, 0.4],
+    ];
+    blades.forEach(([x, z, height, rotZ, rotX], index) => {
+      const leaf = part(
+        new THREE.ConeGeometry(0.095, height, 5),
+        greens[index % 2 === 0 ? 0 : 1],
+        x,
+        top + height / 2 - 0.02,
+        z,
+        [rotX, 0, rotZ],
+      );
+      leaf.scale.set(1, 1, 0.72);
+    });
+    // A pale central rib on a couple of tall blades.
+    part(new THREE.ConeGeometry(0.032, 1.4, 4), greens[2], -0.14, top + 0.7, 0.06, [0.04, 0, 0.4]);
+    return;
+  }
+
+  if (variant === 1) {
+    // Broad-leaf monstera-style bush on slender stems.
+    const leaves: [number, number, number, number, number, number][] = [
+      [-0.42, 0.62, 0.12, 0.34, 0.42, 0.3],
+      [0.34, 0.82, 0.05, -0.38, 0.28, -0.2],
+      [-0.12, 1.06, -0.06, 0.16, 0.22, 0.1],
+      [0.46, 0.46, 0.28, -0.48, 0.48, -0.45],
+      [-0.3, 0.34, 0.3, 0.26, 0.55, 0.5],
+      [0.06, 0.8, 0.3, -0.1, 0.36, 0.05],
+    ];
+    leaves.forEach(([x, y, z, rotZ, rotX, rotY], index) => {
+      part(new THREE.CylinderGeometry(0.018, 0.026, y + 0.12, 6), stem, x * 0.32, top + (y + 0.12) / 2 - 0.05, z * 0.3, [rotX * 0.45, 0, rotZ * 0.45]);
+      const leaf = part(
+        new THREE.SphereGeometry(0.5, 14, 10),
+        greens[index % greens.length],
+        x,
+        top + y + 0.12,
+        z,
+        [rotX, rotY, rotZ],
+      );
+      leaf.scale.set(0.72, 0.2, 0.5);
+    });
+    return;
+  }
+
+  if (variant === 2) {
+    // Tall fiddle-leaf / indoor tree with a rounded canopy.
+    part(new THREE.CylinderGeometry(0.045, 0.065, 1.5, 10), stem, 0, top + 0.75, 0);
+    part(new THREE.CylinderGeometry(0.028, 0.038, 0.6, 8), stem, 0.12, top + 1.14, 0.02, [0, 0, -0.55]);
+    part(new THREE.CylinderGeometry(0.028, 0.038, 0.5, 8), stem, -0.1, top + 1.0, 0.05, [0.2, 0, 0.65]);
+    const leaves: [number, number, number, number, number, number][] = [
+      [-0.46, 1.16, 0.02, 0.35, 0.4, 0.5],
+      [0.5, 1.26, -0.02, -0.3, 0.36, -0.4],
+      [-0.22, 1.6, 0.06, 0.42, 0.35, 0.4],
+      [0.26, 1.56, -0.04, -0.5, 0.32, -0.3],
+      [-0.42, 0.86, 0.12, 0.1, 0.5, 0.7],
+      [0.4, 0.88, 0.12, -0.1, 0.5, -0.7],
+      [0, 1.88, 0, 0.06, 0.25, 0.1],
+      [0.36, 1.86, -0.08, -0.6, 0.25, -0.2],
+      [-0.34, 1.82, -0.06, 0.58, 0.25, 0.2],
+    ];
+    leaves.forEach(([x, y, z, rotZ, rotX, rotY], index) => {
+      const leaf = part(
+        new THREE.SphereGeometry(0.5, 14, 10),
+        greens[(index + 1) % greens.length],
+        x,
+        top + y,
+        z,
+        [rotX, rotY, rotZ],
+      );
+      leaf.scale.set(0.64, 0.2, 0.46);
+    });
+    return;
+  }
+
+  if (variant === 3) {
+    // Rounded topiary shrub with a little trunk.
+    part(new THREE.CylinderGeometry(0.055, 0.075, 0.5, 8), stem, 0, top + 0.24, 0);
+    const puffs: [number, number, number, number, number][] = [
+      [0, 0.94, 0, 0.62, 0.56],
+      [-0.3, 0.82, 0.08, 0.44, 0.4],
+      [0.3, 0.86, -0.04, 0.46, 0.42],
+      [0.04, 1.24, 0.02, 0.4, 0.36],
+      [-0.12, 0.64, 0.26, 0.38, 0.34],
+    ];
+    puffs.forEach(([x, y, z, sx, sy], index) => {
+      const puff = part(
+        new THREE.SphereGeometry(0.5, 14, 12),
+        greens[index % 2 === 0 ? 0 : 1],
+        x,
+        top + y,
+        z,
+      );
+      puff.scale.set(sx * 1.5, sy * 1.5, sx * 1.5);
+    });
+    // A couple of lighter leaf tips on the sunlit side.
+    part(new THREE.SphereGeometry(0.5, 10, 8), greens[3], 0.2, top + 1.12, 0.26).scale.set(0.28, 0.22, 0.24);
+    return;
+  }
+
+  // Variant 4: flowering bush with warm little blossoms.
+  const bushPuffs: [number, number, number, number][] = [
+    [-0.18, 0.38, 0.05, 0.62],
+    [0.2, 0.46, -0.02, 0.66],
+    [0, 0.68, 0.04, 0.54],
+    [-0.32, 0.58, 0.14, 0.42],
+    [0.26, 0.68, -0.12, 0.4],
+  ];
+  bushPuffs.forEach(([x, y, z, scale], index) => {
+    const puff = part(
+      new THREE.SphereGeometry(0.5, 12, 10),
+      greens[index % 2 === 0 ? 1 : 2],
+      x,
+      top + y,
+      z,
+    );
+    puff.scale.set(scale, scale * 0.86, scale);
+  });
+  const blossoms: [number, number, number, number][] = [
+    [-0.3, 0.54, 0.4, 0],
+    [0.08, 0.86, 0.32, 1],
+    [0.36, 0.52, 0.26, 2],
+    [-0.08, 0.46, 0.5, 1],
+    [0.22, 0.84, 0.02, 0],
+    [-0.38, 0.7, 0.12, 2],
+    [0.02, 0.98, 0.2, 1],
+  ];
+  blossoms.forEach(([x, y, z, color]) => {
+    part(new THREE.SphereGeometry(0.075, 10, 8), petalMats[color], x, top + y, z);
+    part(new THREE.SphereGeometry(0.032, 8, 8), petalMats[2], x, top + y, z + 0.06);
+  });
+}
+
+/** A row of five potted plants along the back edge of the floor, plus one
+ *  invisible raycast hit box per plant so each pot can be clicked. */
+function buildPlantRow(): {
+  group: THREE.Group;
+  targets: THREE.Object3D[];
+} {
+  const row = new THREE.Group();
+  const targets: THREE.Object3D[] = [];
+  const hitGeometry = new THREE.BoxGeometry(1.5, 2.6, 1.5);
+  const hitMaterial = new THREE.MeshBasicMaterial({
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    colorWrite: false,
+  });
+
+  PLANT_ROW_POTS.forEach((localX, index) => {
+    const plant = new THREE.Group();
+    plant.position.x = localX;
+    addPottedPlant(plant, index);
+
+    const hit = new THREE.Mesh(hitGeometry, hitMaterial);
+    hit.position.y = 1.3;
+    hit.userData.plantIndex = index;
+    plant.add(hit);
+
+    row.add(plant);
+    targets.push(hit);
+  });
+  return { group: row, targets };
+}
+
 export function createWorld(canvas: HTMLCanvasElement): World {
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -644,9 +1205,42 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   coffeeMachine.rotation.y = COFFEE_MACHINE.rotation;
   scene.add(coffeeMachine);
 
+  // Vending machine on the right and a row of potted plants along the back.
+  const vendingMachine = buildVendingMachine();
+  vendingMachine.position.set(VENDING_MACHINE.x, 0, VENDING_MACHINE.y);
+  vendingMachine.rotation.y = VENDING_MACHINE.rotation;
+  const vendingPickMaterial = new THREE.MeshBasicMaterial({
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    colorWrite: false,
+  });
+  const vendingHit = new THREE.Mesh(
+    new THREE.BoxGeometry(2.15, 2.8, 1.55),
+    vendingPickMaterial,
+  );
+  vendingHit.position.set(0, 1.4, 0.04);
+  vendingHit.userData.vending = true;
+  vendingMachine.add(vendingHit);
+  scene.add(vendingMachine);
+  const vendingPickTargets = [vendingHit];
+
+  const plantRow = buildPlantRow();
+  plantRow.group.position.set(PLANT_ROW.x, 0, PLANT_ROW.y);
+  plantRow.group.rotation.y = PLANT_ROW.rotation;
+  scene.add(plantRow.group);
+
   const characters = new Map<string, CharacterRig>();
   const shadows = new Map<string, THREE.Mesh>();
   const characterGroups: THREE.Group[] = [];
+
+  const vendingFront = {
+    x: Math.sin(VENDING_MACHINE.rotation),
+    y: Math.cos(VENDING_MACHINE.rotation),
+  };
+  const vendingRight = { x: vendingFront.y, y: -vendingFront.x };
+  const activeCans = new Map<number, ActiveCan>();
+  let nextCanId = 1;
 
   const world: World = {
     scene,
@@ -654,6 +1248,8 @@ export function createWorld(canvas: HTMLCanvasElement): World {
     controls,
     raycaster: new THREE.Raycaster(),
     characterGroups,
+    plantPickTargets: plantRow.targets,
+    vendingPickTargets,
     width: 1,
     height: 1,
     autoFrame: true,
@@ -745,6 +1341,91 @@ export function createWorld(canvas: HTMLCanvasElement): World {
       );
       const target = mirror.getRenderTarget();
       if (target.width !== size) target.setSize(size, size);
+    },
+
+    dispenseCan() {
+      const id = nextCanId++;
+      const group = buildDrinkCan();
+      const startX = VENDING_MACHINE.x + vendingFront.x * 0.82;
+      const startZ = VENDING_MACHINE.y + vendingFront.y * 0.82;
+      const jitter = (Math.random() - 0.5) * 0.46;
+      const floorX =
+        VENDING_MACHINE.x + vendingFront.x * 1.32 + vendingRight.x * jitter;
+      const floorZ =
+        VENDING_MACHINE.y + vendingFront.y * 1.32 + vendingRight.y * jitter;
+
+      // Ballistic arc that leaves the slot and lands on the floor after
+      // CAN_FLIGHT_TIME, then bounces a couple of times and settles.
+      group.position.set(startX, CAN_START_HEIGHT, startZ);
+      group.rotation.y = Math.random() * Math.PI * 2;
+      scene.add(group);
+      activeCans.set(id, {
+        id,
+        group,
+        x: startX,
+        y: CAN_START_HEIGHT,
+        z: startZ,
+        vx: (floorX - startX) / CAN_FLIGHT_TIME,
+        vz: (floorZ - startZ) / CAN_FLIGHT_TIME,
+        vy:
+          (CAN_REST_Y -
+            CAN_START_HEIGHT +
+            0.5 * CAN_GRAVITY * CAN_FLIGHT_TIME * CAN_FLIGHT_TIME) /
+          CAN_FLIGHT_TIME,
+        spin: 5 + Math.random() * 4,
+        floorX,
+        floorY: floorZ,
+        bounces: 0,
+        resting: false,
+      });
+      return { id, floorX, floorY: floorZ };
+    },
+
+    collectCan(id) {
+      const can = activeCans.get(id);
+      if (!can) return;
+      activeCans.delete(id);
+      scene.remove(can.group);
+      disposeObjectGroup(can.group);
+    },
+
+    update(dt) {
+      const step = Math.min(dt, 0.05);
+      for (const can of activeCans.values()) {
+        if (can.resting) continue;
+        can.vy -= CAN_GRAVITY * step;
+        can.x += can.vx * step;
+        can.y += can.vy * step;
+        can.z += can.vz * step;
+        can.group.rotation.y += can.spin * step;
+
+        if (can.y <= CAN_REST_Y && can.vy < 0) {
+          can.y = CAN_REST_Y;
+          can.bounces += 1;
+          if (can.bounces >= 3) {
+            can.resting = true;
+            can.x = can.floorX;
+            can.z = can.floorY;
+            can.vx = 0;
+            can.vy = 0;
+            can.vz = 0;
+          } else {
+            can.vy = -can.vy * 0.36;
+            can.vx *= 0.55;
+            can.vz *= 0.55;
+            can.spin *= 0.7;
+            if (can.vy < 0.35) {
+              can.resting = true;
+              can.x = can.floorX;
+              can.z = can.floorY;
+              can.vx = 0;
+              can.vy = 0;
+              can.vz = 0;
+            }
+          }
+        }
+        can.group.position.set(can.x, can.y, can.z);
+      }
     },
 
     render() {

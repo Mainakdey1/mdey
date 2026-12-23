@@ -2,7 +2,12 @@
 // server and by the creator/profile UI in the browser.
 
 import { RELATIONS, type Person, type Relation } from "./people";
-import { lookFromSeed, type Gender, type Look } from "./room/look";
+import {
+  lookFromSeed,
+  parseLook,
+  type Gender,
+  type Look,
+} from "./room/look";
 
 export const NAME_MAX = 24;
 export const FUN_FACT_MAX = 140;
@@ -38,6 +43,8 @@ export interface CreateChibiInput {
   funFact: string;
   gender: Gender;
   seed: number;
+  /** Optional explicitly customised look; generated from the seed if omitted. */
+  look?: Look;
 }
 
 export interface UpdateChibiInput {
@@ -45,6 +52,8 @@ export interface UpdateChibiInput {
   relation: Relation;
   funFact: string;
   gender: Gender;
+  /** Optional replacement look; the stored look is kept if omitted. */
+  look?: Look;
 }
 
 /** Turn a visitor's own record into the public Person shown in the space. */
@@ -60,7 +69,7 @@ export function personFromOwn(chibi: OwnChibi): Person {
   };
 }
 
-/** Build the owner's record from the stored fields and a generated look. */
+/** Build the owner's record from the stored fields and saved/custom look. */
 export function ownChibiFromRow(row: {
   id: string;
   name: string;
@@ -68,6 +77,7 @@ export function ownChibiFromRow(row: {
   fun_fact: string;
   gender: Gender;
   seed: number;
+  look?: unknown;
 }): OwnChibi {
   return {
     id: row.id,
@@ -76,7 +86,7 @@ export function ownChibiFromRow(row: {
     funFact: row.fun_fact,
     gender: row.gender,
     seed: row.seed,
-    look: lookFromSeed(row.seed, row.gender),
+    look: parseLook(row.look) ?? lookFromSeed(row.seed, row.gender),
   };
 }
 
@@ -124,7 +134,7 @@ function normalizeText(value: string) {
     .trim();
 }
 
-function hasBlockedWord(value: string) {
+export function hasBlockedWord(value: string) {
   return BLOCKED_PATTERNS.some((pattern) => pattern.test(value));
 }
 
@@ -192,6 +202,22 @@ function validateCommon(raw: Record<string, unknown>): ValidationResult<CommonFi
   };
 }
 
+function validateLookField(
+  raw: Record<string, unknown>,
+): ValidationResult<Look | undefined> {
+  if (raw.look === undefined || raw.look === null) {
+    return { ok: true, value: undefined };
+  }
+  const look = parseLook(raw.look);
+  if (!look) {
+    return {
+      ok: false,
+      error: "Pick a valid chibi look from the available options.",
+    };
+  }
+  return { ok: true, value: look };
+}
+
 export function validateCreateInput(raw: unknown): ValidationResult<CreateChibiInput> {
   if (!isRecord(raw)) {
     return { ok: false, error: "Invalid request." };
@@ -209,14 +235,36 @@ export function validateCreateInput(raw: unknown): ValidationResult<CreateChibiI
     return { ok: false, error: "Invalid character seed." };
   }
 
-  return { ok: true, value: { ...common.value, seed } };
+  const look = validateLookField(raw);
+  if (!look.ok) return look;
+
+  return {
+    ok: true,
+    value: {
+      ...common.value,
+      seed,
+      ...(look.value ? { look: look.value } : {}),
+    },
+  };
 }
 
 export function validateUpdateInput(raw: unknown): ValidationResult<UpdateChibiInput> {
   if (!isRecord(raw)) {
     return { ok: false, error: "Invalid request." };
   }
-  return validateCommon(raw);
+  const common = validateCommon(raw);
+  if (!common.ok) return common;
+
+  const look = validateLookField(raw);
+  if (!look.ok) return look;
+
+  return {
+    ok: true,
+    value: {
+      ...common.value,
+      ...(look.value ? { look: look.value } : {}),
+    },
+  };
 }
 
 /** Fresh seed for a new random chibi look. */

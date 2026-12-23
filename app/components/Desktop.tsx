@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   AppIcon,
   IconPackProvider,
@@ -9,9 +10,12 @@ import {
 } from "./Icon";
 import Terminal from "./Terminal";
 import Window from "./Window";
-import PeopleRoom from "./PeopleRoom";
 import { AboutApp, ContactApp, ProjectsApp, SettingsApp } from "./apps";
 import { profile } from "../lib/content";
+import {
+  PEOPLE_FROM_DESKTOP_KEY,
+  PEOPLE_PATH,
+} from "../lib/peopleRoute";
 import {
   APP_DEFS,
   DEFAULT_ICON_PACK,
@@ -49,9 +53,9 @@ export default function Desktop() {
   const [activeId, setActiveId] = useState<AppId | null>("chat");
   const [startOpen, setStartOpen] = useState(false);
   const [poweredOff, setPoweredOff] = useState(false);
+  const router = useRouter();
   const [wallpaper, setWallpaper] = useState(DEFAULT_WALLPAPER);
   const [iconPack, setIconPack] = useState<IconPackId>(DEFAULT_ICON_PACK);
-  const [peopleOpen, setPeopleOpen] = useState(false);
   const [now, setNow] = useState<Date | null>(null);
 
   const zRef = useRef(20);
@@ -96,6 +100,15 @@ export default function Desktop() {
     }
   }, []);
 
+  // Clear the "came from desktop" marker once the desktop is showing again.
+  useEffect(() => {
+    try {
+      window.sessionStorage.removeItem(PEOPLE_FROM_DESKTOP_KEY);
+    } catch {
+      // Session storage may be unavailable; the fallback still returns home.
+    }
+  }, []);
+
   // Live taskbar clock (rendered only after mount to avoid hydration mismatch).
   useEffect(() => {
     const tick = () => setNow(new Date());
@@ -136,9 +149,14 @@ export default function Desktop() {
   const openApp = (id: AppId) => {
     setStartOpen(false);
 
-    // The People space is a full-screen takeover, not a window.
+    // The People space has its own full-screen route, not a desktop window.
     if (id === "people") {
-      setPeopleOpen(true);
+      try {
+        window.sessionStorage.setItem(PEOPLE_FROM_DESKTOP_KEY, "1");
+      } catch {
+        // Session storage can be unavailable; exit will still return home.
+      }
+      router.push(PEOPLE_PATH);
       return;
     }
 
@@ -304,8 +322,6 @@ export default function Desktop() {
   return (
     <IconPackProvider pack={iconPack}>
       <main
-        aria-hidden={peopleOpen || undefined}
-        inert={peopleOpen || undefined}
         className="relative h-dvh w-full overflow-hidden font-win text-black"
         style={{ background: currentWallpaper.background }}
       >
@@ -458,13 +474,6 @@ export default function Desktop() {
         </div>
       </footer>
       </main>
-
-      {/* People: full-screen takeover with no taskbar or Start menu */}
-      {peopleOpen && (
-        <div className="fixed inset-0 z-[800]">
-          <PeopleRoom onExit={() => setPeopleOpen(false)} />
-        </div>
-      )}
     </IconPackProvider>
   );
 }

@@ -1,8 +1,10 @@
 "use client";
 
 import {
+  forwardRef,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useRef,
   useState,
   type CSSProperties,
@@ -26,6 +28,19 @@ const PLAYLIST = [
     artist: "Pharrell Williams",
   },
 ] as const;
+
+export type PeopleMusicStatus = "loading" | "ready" | "error";
+
+export interface PeopleMusicControls {
+  togglePlayback(): void;
+}
+
+interface PeopleMusicPlayerProps {
+  /** Reports whether the YouTube video is actually playing or paused. */
+  onPlayingChange?: (playing: boolean) => void;
+  /** Reports whether the player is still loading, ready or unavailable. */
+  onStatusChange?: (status: PeopleMusicStatus) => void;
+}
 
 const YT_PLAYER_STATE = {
   ENDED: 0,
@@ -231,12 +246,13 @@ function Equalizer({ playing }: { playing: boolean }) {
  * (previous / play-pause / next). Playback is driven through YouTube's IFrame
  * API; nothing is proxied or self-hosted.
  */
-export default function PeopleMusicPlayer() {
+const PeopleMusicPlayer = forwardRef<
+  PeopleMusicControls,
+  PeopleMusicPlayerProps
+>(function PeopleMusicPlayer({ onPlayingChange, onStatusChange }, ref) {
   const [expanded, setExpanded] = useState(false);
   const [trackIndex, setTrackIndex] = useState(0);
-  const [status, setStatus] = useState<"loading" | "ready" | "error">(
-    "loading",
-  );
+  const [status, setStatus] = useState<PeopleMusicStatus>("loading");
   const [playing, setPlaying] = useState(false);
 
   const mountRef = useRef<HTMLDivElement>(null);
@@ -249,6 +265,15 @@ export default function PeopleMusicPlayer() {
   const focusAfterToggleRef = useRef(false);
 
   const track = PLAYLIST[trackIndex];
+
+  // Keep the room's top-right neon toggle in sync with real playback state.
+  useEffect(() => {
+    onPlayingChange?.(playing);
+  }, [playing, onPlayingChange]);
+
+  useEffect(() => {
+    onStatusChange?.(status);
+  }, [status, onStatusChange]);
 
   const switchTrack = useCallback((index: number) => {
     const next =
@@ -433,6 +458,9 @@ export default function PeopleMusicPlayer() {
       player.playVideo();
     }
   };
+
+  // Let the room header toggle playback without opening the player card.
+  useImperativeHandle(ref, () => ({ togglePlayback }));
 
   const ready = status === "ready";
 
@@ -623,4 +651,6 @@ export default function PeopleMusicPlayer() {
       </section>
     </div>
   );
-}
+});
+
+export default PeopleMusicPlayer;

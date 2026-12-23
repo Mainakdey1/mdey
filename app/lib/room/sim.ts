@@ -4,7 +4,12 @@
 
 import { lookForPerson, type Person } from "../people";
 import { supportPointsForLook } from "./character";
-import { pickCoffeeLine, pickLine } from "./lines";
+import {
+  CAN_PICKUP_LINE,
+  pickCanLine,
+  pickCoffeeLine,
+  pickLine,
+} from "./lines";
 import { CHARACTER_PIVOT_Y, type SupportPoint } from "./metrics";
 import {
   quatFromYaw,
@@ -17,6 +22,7 @@ import {
 import {
   COFFEE_MACHINE,
   COFFEE_SPOTS,
+  PLANTS,
   WALK_RADIUS,
   isWalkable,
   segmentWalkable,
@@ -34,6 +40,8 @@ export type AgentState =
   | "walk"
   | "chat"
   | "coffee"
+  | "watering"
+  | "collecting"
   | "held"
   | "thrown"
   | "returning"
@@ -50,6 +58,42 @@ export interface CoffeeTrip {
   /** Shared walking pace for the pair on both legs of the trip. */
   pace: number;
   /** Where this chibi was before the trip and heads back to afterwards. */
+  returnX: number;
+  returnY: number;
+}
+
+export type WateringPhase = "to" | "watering" | "back";
+
+/** A chibi's trip to water one of the potted plants along the back row. */
+export interface WateringTrip {
+  plantIndex: number;
+  plantX: number;
+  plantY: number;
+  standX: number;
+  standY: number;
+  phase: WateringPhase;
+  /** Walking pace on both legs of the trip. */
+  pace: number;
+  /** Seconds spent pouring once they reach the plant. */
+  pourTime: number;
+  /** Countdown while pouring. */
+  timer: number;
+  /** Where they were before being sent to water and head back to. */
+  returnX: number;
+  returnY: number;
+}
+
+export type CanTripPhase = "to" | "drinking" | "back";
+
+/** A chibi's trip to pick up a can dropped by the vending machine. */
+export interface CanTrip {
+  canId: number;
+  canX: number;
+  canY: number;
+  phase: CanTripPhase;
+  pace: number;
+  /** Countdown while sipping the collected can. */
+  timer: number;
   returnX: number;
   returnY: number;
 }
@@ -107,6 +151,10 @@ export interface Agent {
   hasCoffee: boolean;
   /** Seconds left before the cup disappears once they're back. */
   cupTimer: number;
+  /** Active plant-watering trip; also indicates the watering can is carried. */
+  watering: WateringTrip | null;
+  /** Active trip to collect a vending-machine can from the floor. */
+  canTrip: CanTrip | null;
   /** Set while held, thrown or returning; null during normal wandering. */
   flight: Flight | null;
   /** Remaining waypoints while sprinting in (e.g. around the coffee machine). */
@@ -163,6 +211,22 @@ const COFFEE_COOLDOWN_SPAN = 24;
 /** How long the takeaway cup stays in hand once they're back in the area. */
 const CUP_LINGER_MIN = 6;
 const CUP_LINGER_SPAN = 5;
+
+/** Pace and pour timing for a trip to water one of the potted plants. */
+const WATERING_PACE_MIN = 1.55;
+const WATERING_PACE_SPAN = 0.28;
+const WATERING_POUR_MIN = 2.1;
+const WATERING_POUR_SPAN = 0.7;
+/** If a watering chibi is blocked this long, they give up and head back. */
+const WATERING_STUCK_TIME = 1.6;
+
+/** Walking pace for the chibi who goes to pick up a vended can. */
+const CAN_COLLECT_PACE_MIN = 1.75;
+const CAN_COLLECT_PACE_SPAN = 0.3;
+const CAN_COLLECT_STUCK_TIME = 1.8;
+/** Seconds spent sipping the collected can before heading back. */
+const CAN_DRINK_MIN = 1.9;
+const CAN_DRINK_SPAN = 0.7;
 
 /** Characters can be thrown outside the walking ring, but not off the floor. */
 const FLIGHT_LIMIT = 20;
@@ -287,6 +351,8 @@ function makeAgent(
       COFFEE_INITIAL_COOLDOWN_MIN + rand() * COFFEE_INITIAL_COOLDOWN_SPAN,
     hasCoffee: false,
     cupTimer: 0,
+    watering: null,
+    canTrip: null,
     flight: null,
     via: [],
     moving: false,
@@ -530,6 +596,126 @@ export function throwAgent(agent: Agent, vx: number, vz: number) {
   agent.angle = speed > 0.6 ? Math.atan2(vx, vz) : facing;
 }
 
+/** Detach a chibi from any conversation or pending walk so they can run an errand. */
+function releaseForErrand(agent: Agent, agents: Agent[], rand: () => number) {
+  if (agent.partner) {
+    const partner = agent.partner;
+    if (partner.partner === agent) {
+      partner.partner = null;
+      partner.chase = null;
+      partner.bubble = null;
+      partner.bubbleCooldown = Math.max(partner.bubbleCooldown, 1.5);
+      if (partner.state === "chat") {
+        partner.state = "idle";
+        partner.timer = 0.5 + rand() * 0.9;
+      }
+    }
+  }
+  for (const other of agents) {
+    if (other !== agent && other.chase === agent) other.chase = null;
+  }
+  agent.partner = null;
+  agent.chase = null;
+  agent.bubble = null;
+  agent.blocked = 0;
+  agent.moving = false;
+  agent.bubbleCooldown = Math.max(agent.bubbleCooldown, 1.2);
+}
+
+/**
+ * Send a random wandering visitor chibi to water one of the potted plants.
+ * They pick up a watering can, walk to a spot in front of the pot, pour for
+ * a moment, then carry the can back to where they stood. Returns the chosen
+ * chibi, or null if nobody in the crowd is free to go.
+ */
+export function startWatering(
+  agents: Agent[],
+  plantIndex: number,
+  rand: () => number = Math.random,
+): Agent | null {
+  const plant = PLANTS[plantIndex];
+  if (!plant) return null;
+
+  const candidates = agents.filter(
+    (agent) =>
+      !agent.person.host &&
+      !agent.entering &&
+      (agent.state === "idle" ||
+        agent.state === "walk" ||
+        agent.state === "chat"),
+  );
+  if (candidates.length === 0) return null;
+  const agent = candidates[Math.floor(rand() * candidates.length)];
+
+  releaseForErrand(agent, agents, rand);
+  agent.state = "watering";
+  agent.timer = 0;
+  agent.watering = {
+    plantIndex: plant.index,
+    plantX: plant.x,
+    plantY: plant.y,
+    standX: plant.standX,
+    standY: plant.standY,
+    phase: "to",
+    pace: WATERING_PACE_MIN + rand() * WATERING_PACE_SPAN,
+    pourTime: WATERING_POUR_MIN + rand() * WATERING_POUR_SPAN,
+    timer: 0,
+    returnX: agent.x,
+    returnY: agent.y,
+  };
+  return agent;
+}
+
+/**
+ * Send the nearest free wandering chibi to collect a can that was dispensed
+ * onto the floor. They walk over, pick it up (via `onCanCollected`), then
+ * head back to where they were before. Returns null if nobody is free.
+ */
+export function startCanCollection(
+  agents: Agent[],
+  canId: number,
+  canX: number,
+  canY: number,
+  rand: () => number = Math.random,
+): Agent | null {
+  const candidates = agents.filter(
+    (agent) =>
+      !agent.person.host &&
+      !agent.entering &&
+      (agent.state === "idle" ||
+        agent.state === "walk" ||
+        agent.state === "chat"),
+  );
+  if (candidates.length === 0) return null;
+
+  let chosen = candidates[0];
+  let best = Infinity;
+  for (const candidate of candidates) {
+    const distance =
+      Math.hypot(candidate.x - canX, candidate.y - canY) + rand() * 0.18;
+    if (distance < best) {
+      best = distance;
+      chosen = candidate;
+    }
+  }
+
+  releaseForErrand(chosen, agents, rand);
+  chosen.state = "collecting";
+  chosen.timer = 0;
+  chosen.bubble = { text: pickCanLine(rand), ttl: 2.8, delay: 0.08 };
+  chosen.canTrip = {
+    canId,
+    canX,
+    canY,
+    phase: "to",
+    pace: CAN_COLLECT_PACE_MIN + rand() * CAN_COLLECT_PACE_SPAN,
+    timer: 0,
+    returnX: chosen.x,
+    returnY: chosen.y,
+  };
+  return chosen;
+}
+
 interface WalkTarget {
   x: number;
   y: number;
@@ -674,6 +860,8 @@ function blocksWalker(other: Agent) {
     other.state === "walk" ||
     other.state === "chat" ||
     other.state === "coffee" ||
+    other.state === "watering" ||
+    other.state === "collecting" ||
     other.state === "returning" ||
     other.state === "arriving" ||
     (other.state === "thrown" && Boolean(other.flight?.landed))
@@ -999,13 +1187,232 @@ function updateCoffeeTrip(
   }
 }
 
+/** Put the watering can away and return a chibi to the normal crowd. */
+function finishWatering(agent: Agent, rand: () => number, snap = true) {
+  const trip = agent.watering;
+  if (trip && snap) {
+    agent.x = trip.returnX;
+    agent.y = trip.returnY;
+  }
+  agent.watering = null;
+  agent.state = "idle";
+  agent.partner = null;
+  agent.chase = null;
+  agent.blocked = 0;
+  agent.moving = false;
+  agent.timer = 0.45 + rand() * 0.9;
+  agent.bubbleCooldown = Math.max(agent.bubbleCooldown, 1.5);
+}
+
+/** Walk to a plant, pour for a moment, then carry the can back home. */
+function updateWateringTrip(
+  agent: Agent,
+  agents: Agent[],
+  dt: number,
+  rand: () => number,
+) {
+  const trip = agent.watering;
+  if (!trip) {
+    agent.state = "idle";
+    return;
+  }
+
+  if (trip.phase === "to") {
+    const dx = trip.standX - agent.x;
+    const dy = trip.standY - agent.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.12) {
+      agent.x = trip.standX;
+      agent.y = trip.standY;
+      agent.angle = Math.atan2(trip.plantX - agent.x, trip.plantY - agent.y);
+      trip.phase = "watering";
+      trip.timer = trip.pourTime;
+      agent.blocked = 0;
+      agent.moving = false;
+      return;
+    }
+    const step = Math.min(dist, trip.pace * dt);
+    const moved = stepWalker(agent, agents, step, Math.atan2(dx, dy));
+    if (moved) {
+      agent.x = moved.x;
+      agent.y = moved.y;
+      agent.animT += step * 3.2;
+      agent.angle = moved.heading;
+      agent.moving = true;
+      agent.blocked = 0;
+    } else {
+      agent.blocked += dt;
+      if (agent.blocked >= WATERING_STUCK_TIME) {
+        // Couldn't reach the plant; turn around with the can and walk home.
+        trip.phase = "back";
+        agent.blocked = 0;
+        agent.moving = false;
+      }
+    }
+    return;
+  }
+
+  if (trip.phase === "watering") {
+    agent.angle = Math.atan2(trip.plantX - agent.x, trip.plantY - agent.y);
+    trip.timer -= dt;
+    if (trip.timer <= 0) {
+      trip.phase = "back";
+      agent.blocked = 0;
+      agent.moving = false;
+    }
+    return;
+  }
+
+  // phase === "back": carry the watering can back to where they came from.
+  const dx = trip.returnX - agent.x;
+  const dy = trip.returnY - agent.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 0.08) {
+    finishWatering(agent, rand, true);
+    return;
+  }
+  const step = Math.min(dist, trip.pace * dt);
+  const moved = stepWalker(agent, agents, step, Math.atan2(dx, dy));
+  if (moved) {
+    agent.x = moved.x;
+    agent.y = moved.y;
+    agent.animT += step * 3.2;
+    agent.angle = moved.heading;
+    agent.moving = true;
+    agent.blocked = 0;
+  } else {
+    agent.blocked += dt;
+    if (
+      agent.blocked >= WATERING_STUCK_TIME &&
+      Math.hypot(agent.x, agent.y) <= WALK_RADIUS + 0.4
+    ) {
+      finishWatering(agent, rand, false);
+    }
+  }
+}
+
+/** Finish a can-collection errand and put the chibi back in the crowd. */
+function finishCanCollection(agent: Agent, rand: () => number, snap = true) {
+  const trip = agent.canTrip;
+  if (trip && snap) {
+    agent.x = trip.returnX;
+    agent.y = trip.returnY;
+  }
+  agent.canTrip = null;
+  agent.state = "idle";
+  agent.partner = null;
+  agent.chase = null;
+  agent.blocked = 0;
+  agent.moving = false;
+  agent.timer = 0.45 + rand() * 0.9;
+  agent.bubbleCooldown = Math.max(agent.bubbleCooldown, 1.5);
+}
+
+/** Walk to a dropped can, pick it up, then head back to where they stood. */
+function updateCanTrip(
+  agent: Agent,
+  agents: Agent[],
+  dt: number,
+  rand: () => number,
+  onCanCollected?: (canId: number) => void,
+) {
+  const trip = agent.canTrip;
+  if (!trip) {
+    agent.state = "idle";
+    return;
+  }
+
+  if (trip.phase === "to") {
+    const dx = trip.canX - agent.x;
+    const dy = trip.canY - agent.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.55) {
+      // Close enough to scoop up the can and take a few gulps. Turn toward
+      // the default camera so the sip and can are visible to the viewer.
+      agent.angle = Math.atan2(-agent.x, 28 - agent.y);
+      onCanCollected?.(trip.canId);
+      trip.phase = "drinking";
+      trip.timer = CAN_DRINK_MIN + rand() * CAN_DRINK_SPAN;
+      agent.blocked = 0;
+      agent.moving = false;
+      agent.bubble = { text: CAN_PICKUP_LINE, ttl: 2.6, delay: 0 };
+      agent.bubbleCooldown = Math.max(agent.bubbleCooldown, 1.5);
+      return;
+    }
+    const step = Math.min(dist, trip.pace * dt);
+    const moved = stepWalker(agent, agents, step, Math.atan2(dx, dy));
+    if (moved) {
+      agent.x = moved.x;
+      agent.y = moved.y;
+      agent.animT += step * 3.2;
+      agent.angle = moved.heading;
+      agent.moving = true;
+      agent.blocked = 0;
+    } else {
+      agent.blocked += dt;
+      if (agent.blocked >= CAN_COLLECT_STUCK_TIME) {
+        // Couldn't reach the can; leave it on the floor and head back.
+        trip.phase = "back";
+        agent.blocked = 0;
+        agent.moving = false;
+      }
+    }
+    return;
+  }
+
+  if (trip.phase === "drinking") {
+    trip.timer -= dt;
+    if (trip.timer <= 0) {
+      trip.phase = "back";
+      agent.blocked = 0;
+      agent.moving = false;
+    }
+    return;
+  }
+
+  // phase === "back": return to the spot they were standing on before.
+  const dx = trip.returnX - agent.x;
+  const dy = trip.returnY - agent.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 0.08) {
+    finishCanCollection(agent, rand, true);
+    return;
+  }
+  const step = Math.min(dist, trip.pace * dt);
+  const moved = stepWalker(agent, agents, step, Math.atan2(dx, dy));
+  if (moved) {
+    agent.x = moved.x;
+    agent.y = moved.y;
+    agent.animT += step * 3.2;
+    agent.angle = moved.heading;
+    agent.moving = true;
+    agent.blocked = 0;
+  } else {
+    agent.blocked += dt;
+    if (
+      agent.blocked >= CAN_COLLECT_STUCK_TIME &&
+      Math.hypot(agent.x, agent.y) <= WALK_RADIUS + 0.4
+    ) {
+      finishCanCollection(agent, rand, false);
+    }
+  }
+}
+
 function separate(agents: Agent[], pinned: Set<Agent> | null) {
   for (let i = 0; i < agents.length; i += 1) {
     for (let j = i + 1; j < agents.length; j += 1) {
       const a = agents[i];
       const b = agents[j];
-      const aMobile = isCrowd(a) || a.state === "coffee";
-      const bMobile = isCrowd(b) || b.state === "coffee";
+      const aMobile =
+        isCrowd(a) ||
+        a.state === "coffee" ||
+        a.state === "watering" ||
+        a.state === "collecting";
+      const bMobile =
+        isCrowd(b) ||
+        b.state === "coffee" ||
+        b.state === "watering" ||
+        b.state === "collecting";
       if (!aMobile || !bMobile) continue;
 
       let dx = b.x - a.x;
@@ -1052,6 +1459,8 @@ export interface UpdateOptions {
   wander?: boolean;
   /** Called whenever two chibis start a new conversation. */
   onChatStart?: (a: Person, b: Person) => void;
+  /** Called when a chibi picks up a can dropped by the vending machine. */
+  onCanCollected?: (canId: number) => void;
 }
 
 export function updateAgents(
@@ -1060,7 +1469,7 @@ export function updateAgents(
   rand: () => number = Math.random,
   options: UpdateOptions = {},
 ) {
-  const { wander = true, onChatStart } = options;
+  const { wander = true, onChatStart, onCanCollected } = options;
   const arrivals = wander ? new Set<Agent>() : null;
 
   for (const agent of agents) {
@@ -1213,6 +1622,23 @@ export function updateAgents(
     if (agent.state === "coffee") {
       if (agent.coffee) updateCoffeeTrip(agent, agents, dt, rand);
       else agent.state = "idle";
+      continue;
+    }
+
+    // --- Plant watering: carry a can to one pot, pour, and walk back.
+    if (agent.state === "watering") {
+      if (agent.watering) updateWateringTrip(agent, agents, dt, rand);
+      else agent.state = "idle";
+      continue;
+    }
+
+    // --- Can collection: scoop up a vended can, then return to the crowd.
+    if (agent.state === "collecting") {
+      if (agent.canTrip) {
+        updateCanTrip(agent, agents, dt, rand, onCanCollected);
+      } else {
+        agent.state = "idle";
+      }
       continue;
     }
 

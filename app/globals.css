@@ -137,3 +137,119 @@ body {
     animation: none !important;
   }
 }
+
+/* RGB-neon equalizer toggle in the People space. Hollow neon-outlined bars
+   glow in a red → green → blue gradient (like a neon sound-wave wall sign).
+   While music plays the bars bounce up and down from the shared baseline;
+   paused, they sit still at their reference heights. */
+.neon-music-svg {
+  filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.1));
+  overflow: visible;
+}
+
+.neon-music-svg .neon-eq-bar {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+}
+
+/* While playing, two animations share each bar: the vertical bounce and a
+   red → green → blue colour cycle. The colour delays step across the eight
+   bars so the RGB hue literally travels sideways as the bars move. */
+.neon-music-svg.is-playing .neon-eq-bar {
+  animation-name: mdey-neon-eq-bounce, mdey-neon-eq-rgb-travel;
+  animation-duration: var(--eq-dur, 0.9s), 2.4s;
+  animation-timing-function: ease-in-out, linear;
+  animation-iteration-count: infinite, infinite;
+  animation-direction: alternate, normal;
+  animation-delay: var(--eq-delay, 0s), var(--eq-rgb-delay, 0s);
+}
+
+.neon-music-svg.is-playing .neon-eq-1 {
+  --eq-dur: 0.82s;
+  --eq-delay: -0.18s;
+  --eq-rgb-delay: 0s;
+}
+
+.neon-music-svg.is-playing .neon-eq-2 {
+  --eq-dur: 0.64s;
+  --eq-delay: -0.42s;
+  --eq-rgb-delay: -0.3s;
+}
+
+.neon-music-svg.is-playing .neon-eq-3 {
+  --eq-dur: 0.96s;
+  --eq-delay: -0.7s;
+  --eq-rgb-delay: -0.6s;
+}
+
+.neon-music-svg.is-playing .neon-eq-4 {
+  --eq-dur: 0.72s;
+  --eq-delay: -0.24s;
+  --eq-rgb-delay: -0.9s;
+}
+
+.neon-music-svg.is-playing .neon-eq-5 {
+  --eq-dur: 1.04s;
+  --eq-delay: -0.5s;
+  --eq-rgb-delay: -1.2s;
+}
+
+.neon-music-svg.is-playing .neon-eq-6 {
+  --eq-dur: 0.88s;
+  --eq-delay: -0.08s;
+  --eq-rgb-delay: -1.5s;
+}
+
+.neon-music-svg.is-playing .neon-eq-7 {
+  --eq-dur: 0.68s;
+  --eq-delay: -0.6s;
+  --eq-rgb-delay: -1.8s;
+}
+
+.neon-music-svg.is-playing .neon-eq-8 {
+  --eq-dur: 0.9s;
+  --eq-delay: -0.34s;
+  --eq-rgb-delay: -2.1s;
+}
+
+@keyframes mdey-neon-eq-bounce {
+  0% {
+    transform: scaleY(0.52);
+  }
+  55% {
+    transform: scaleY(0.84);
+  }
+  100% {
+    transform: scaleY(1.06);
+  }
+}
+
+@keyframes mdey-neon-eq-rgb-travel {
+  0%,
+  100% {
+    stroke: #ff2f6d;
+    fill: #ff2f6d;
+  }
+  20% {
+    stroke: #ff5fd8;
+    fill: #ff5fd8;
+  }
+  40% {
+    stroke: #57ff9a;
+    fill: #57ff9a;
+  }
+  60% {
+    stroke: #3fd4ff;
+    fill: #3fd4ff;
+  }
+  80% {
+    stroke: #6f6bff;
+    fill: #6f6bff;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neon-music-svg.is-playing .neon-eq-bar {
+    animation: none;
+  }
+}

@@ -3,7 +3,13 @@
 // and sprints in across the border toward their spot in the crowd.
 
 import * as THREE from "three";
-import { COFFEE_MACHINE, FLOOR_RADIUS } from "./scene";
+import {
+  COFFEE_MACHINE,
+  FLOOR_RADIUS,
+  PLANT_ROW,
+  PLANT_ROW_POTS,
+  VENDING_MACHINE,
+} from "./scene";
 
 export interface ArrivalView {
   position: THREE.Vector3;
@@ -18,7 +24,7 @@ export interface FloorPoint {
 }
 
 export interface ArrivalSpawn extends FloorPoint {
-  /** Waypoints to steer around the coffee machine on the way in. */
+  /** Waypoints to steer around the floor props on the way in. */
   via?: FloorPoint[];
 }
 
@@ -34,6 +40,29 @@ const EDGE_MARGIN = 0.04;
 const PROBE_HEIGHT = 1;
 /** Stay clear of the espresso machine and the pair waiting at it. */
 const COFFEE_CLEARANCE = 2.6;
+/** Planter pots have a slightly smaller footprint than the machines. */
+const PLANT_CLEARANCE = 1.55;
+/** Vending machine body plus a little walking clearance. */
+const VENDING_CLEARANCE = 2.35;
+
+interface CircleObstacle extends FloorPoint {
+  radius: number;
+}
+
+/**
+ * Floor props an arrival should route around. The plant row is split into
+ * one circle per pot; the machines use one circle each.
+ */
+const ARRIVAL_OBSTACLES: readonly CircleObstacle[] = [
+  { x: COFFEE_MACHINE.x, y: COFFEE_MACHINE.y, radius: COFFEE_CLEARANCE },
+  { x: VENDING_MACHINE.x, y: VENDING_MACHINE.y, radius: VENDING_CLEARANCE },
+  ...PLANT_ROW_POTS.map((offset) => ({
+    x: PLANT_ROW.x + offset,
+    y: PLANT_ROW.y,
+    radius: PLANT_CLEARANCE,
+  })),
+];
+
 /** Furthest arrivals may start from the centre and still be on the floor. */
 const MAX_SPAWN_RADIUS = FLOOR_RADIUS - 4;
 
@@ -67,14 +96,18 @@ function wrapAngle(angle: number) {
 }
 
 /**
- * Shortest arc-to-arc detour around the espresso machine when the straight
+ * Shortest arc-to-arc detour around one circular obstacle when the straight
  * sprint from `from` to `to` would cut through it. Returns the tangent and
  * arc waypoints (excluding `from` and `to`), or an empty list if it's clear.
  */
-function coffeeDetour(from: FloorPoint, to: FloorPoint): FloorPoint[] {
-  const cx = COFFEE_MACHINE.x;
-  const cy = COFFEE_MACHINE.y;
-  const radius = COFFEE_CLEARANCE;
+function circleDetour(
+  from: FloorPoint,
+  to: FloorPoint,
+  obstacle: CircleObstacle,
+): FloorPoint[] {
+  const cx = obstacle.x;
+  const cy = obstacle.y;
+  const radius = obstacle.radius;
   if (segmentDistance(from.x, from.y, to.x, to.y, cx, cy) >= radius) return [];
 
   const ax = from.x - cx;
@@ -112,6 +145,37 @@ function coffeeDetour(from: FloorPoint, to: FloorPoint): FloorPoint[] {
     });
   }
   return points;
+}
+
+/**
+ * Chain single-obstacle detours until the path from `from` to `to` is clear.
+ * Each detour ends on the near side of another obstacle with a tangent run to
+ * the goal, so a handful of hops covers the espresso machine, the vending
+ * machine and the plant row.
+ */
+function routeDetour(from: FloorPoint, to: FloorPoint): FloorPoint[] {
+  const via: FloorPoint[] = [];
+  let cursor = from;
+  const passed = new Set<number>();
+  for (let hop = 0; hop < 6; hop += 1) {
+    let choice: { index: number; points: FloorPoint[]; distance: number } | null =
+      null;
+    for (let index = 0; index < ARRIVAL_OBSTACLES.length; index += 1) {
+      if (passed.has(index)) continue;
+      const obstacle = ARRIVAL_OBSTACLES[index];
+      const points = circleDetour(cursor, to, obstacle);
+      if (points.length === 0) continue;
+      const distance = Math.hypot(cursor.x - obstacle.x, cursor.y - obstacle.y);
+      if (!choice || distance < choice.distance) {
+        choice = { index, points, distance };
+      }
+    }
+    if (!choice) break;
+    passed.add(choice.index);
+    via.push(...choice.points);
+    cursor = choice.points[choice.points.length - 1] ?? cursor;
+  }
+  return via;
 }
 
 /**
@@ -203,6 +267,6 @@ export function offscreenArrivalPoint(
     spawn = { x: -forward.x * 50, y: -forward.y * 50 };
   }
 
-  const via = coffeeDetour(spawn, target);
+  const via = routeDetour(spawn, target);
   return via.length > 0 ? { ...spawn, via } : spawn;
 }

@@ -35,6 +35,8 @@ import {
   removeAgent,
   spawnAgent,
   spawnArrivingAgent,
+  startCanCollection,
+  startWatering,
   throwAgent,
   updateAgents,
   type Agent,
@@ -46,7 +48,12 @@ import {
   type PeopleResponse,
 } from "../lib/visitor";
 import CharacterCreator from "./CharacterCreator";
-import PeopleMusicPlayer from "./PeopleMusicPlayer";
+import PeopleChat from "./PeopleChat";
+import PeopleMusicPlayer, {
+  type PeopleMusicControls,
+  type PeopleMusicStatus,
+} from "./PeopleMusicPlayer";
+import PeopleMusicToggle from "./PeopleMusicToggle";
 import PersonProfile from "./PersonProfile";
 
 const PROJECTED = new THREE.Vector3();
@@ -66,6 +73,13 @@ const MAX_THROW_SPEED = 22;
 const DRAG_THRESHOLD = 5;
 /** Pointer history window used to measure throw velocity. */
 const VELOCITY_WINDOW = 110;
+/** Plant clicks within this window count toward the watering joke. */
+const WATER_SPAM_WINDOW_MS = 3000;
+/** Three plant clicks this quickly pop the water line over the chibi's head. */
+const WATER_SPAM_CLICKS = 3;
+const WATER_SPAM_MESSAGE = "maybe you're the one that needs some water";
+/** Minimum gap between vending-machine dispenses. */
+const VENDING_COOLDOWN_MS = 10_000;
 
 /**
  * Host entrance: the space opens on a close-up POV of Mainak suspended high
@@ -169,8 +183,18 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
   const [visitorLimit, setVisitorLimit] = useState(VISITOR_LIMIT);
   const [rosterLoaded, setRosterLoaded] = useState(false);
   const [creator, setCreator] = useState<"create" | "edit" | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const chatOpenRef = useRef(false);
+  const [musicPlaying, setMusicPlaying] = useState(false);
+  const [musicStatus, setMusicStatus] =
+    useState<PeopleMusicStatus>("loading");
+  const musicControlsRef = useRef<PeopleMusicControls | null>(null);
 
   const [hoverPerson, setHoverPerson] = useState<Person | null>(null);
+  const [hoverPlant, setHoverPlant] = useState<number | null>(null);
+  const [hoverVending, setHoverVending] = useState(false);
+  const plantClickTimesRef = useRef<number[]>([]);
+  const vendingReadyAtRef = useRef(0);
   const [heldId, setHeldId] = useState<string | null>(null);
   const [selected, setSelected] = useState<Person | null>(null);
   const [failed, setFailed] = useState(false);
@@ -430,12 +454,26 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       // decorative idle bob and head sway further down, never the whole crowd.
       updateAgents(agents, dt, Math.random, {
         onChatStart: (a, b) => chime.playChat(a.seed, b.seed),
+        onCanCollected: (canId) => world.collectCan(canId),
       });
 
       for (const agent of agents) {
         const rig = rigs.get(agent.person.id);
         if (!rig) continue;
         rig.cup.visible = agent.hasCoffee;
+        const pouring =
+          agent.state === "watering" && agent.watering?.phase === "watering";
+        const drinking =
+          agent.state === "collecting" && agent.canTrip?.phase === "drinking";
+        rig.can.visible = agent.watering !== null;
+        rig.canWater.visible = pouring;
+        rig.soda.visible = drinking;
+        if (pouring) {
+          rig.canWater.position.y =
+            Math.sin(time * 0.018 + agent.x * 3.1) * 0.018;
+        } else {
+          rig.canWater.position.y = 0;
+        }
 
         const hostEntrance = hostEntranceActive && agent === hostAgent;
         const flight = agent.flight;
@@ -505,7 +543,10 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
 
         const sprinting = agent.state === "arriving" && agent.moving;
         const walking =
-          ((agent.state === "walk" || agent.state === "coffee") &&
+          ((agent.state === "walk" ||
+            agent.state === "coffee" ||
+            agent.state === "watering" ||
+            agent.state === "collecting") &&
             agent.moving) ||
           sprinting ||
           (returning &&
@@ -600,6 +641,30 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
             0,
             0,
           );
+          if (pouring) {
+            // Tip the watering can toward the plant and pour steadily.
+            const pourWobble = Math.sin(time * 0.007 + agent.x * 2) * 0.035;
+            rig.leftLeg.rotation.set(0, 0, 0);
+            rig.rightLeg.rotation.set(0, 0, 0);
+            rig.leftArm.rotation.set(-0.22, 0, -0.12);
+            rig.rightArm.rotation.set(-0.62 + pourWobble, 0, 0.18);
+            rig.body.position.y = 0;
+            rig.body.rotation.set(0.06 + pourWobble * 0.3, 0, 0);
+            rig.head.rotation.set(0.07, 0, 0);
+          } else if (drinking) {
+            // Raise the collected can and sip it a couple of times.
+            const sip = 0.5 + 0.5 * Math.sin(time * 0.013 + agent.x * 2);
+            rig.leftLeg.rotation.set(0, 0, 0);
+            rig.rightLeg.rotation.set(0, 0, 0);
+            rig.leftArm.rotation.set(0.05, 0, -0.12);
+            rig.rightArm.rotation.set(-1.9 - sip * 0.32, 0, -0.24);
+            rig.body.position.y = 0;
+            rig.body.rotation.set(-0.03 - sip * 0.05, 0, 0);
+            rig.head.rotation.set(-0.06 - sip * 0.12, -0.16, 0);
+          } else if (agent.watering) {
+            // Carry the watering can steady while walking to/from the plant.
+            rig.rightArm.rotation.set(-1.05, 0, 0.2);
+          }
         }
       }
 
@@ -618,6 +683,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         world.placeHover(0, 0, false);
       }
 
+      world.update(dt);
       world.render();
 
       // Speech bubbles projected from world space into the DOM overlay.
@@ -697,12 +763,17 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     };
   }, []);
 
-  // Esc leaves the space (but only when no profile or creator is open).
+  // Esc closes the chat first, then leaves the space when no profile or
+  // creator is open.
   useEffect(() => {
-    if (!onExit) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || selected || creator) return;
-      onExit();
+      if (chatOpenRef.current) {
+        chatOpenRef.current = false;
+        setChatOpen(false);
+        return;
+      }
+      onExit?.();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -739,7 +810,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     }
 
     // Editing: keep the same character in place and swap the rig for the new
-    // look (the gender toggle can change hair and accessories).
+    // custom look (the gender toggle can change hair and accessories).
     existing.person = person;
     existing.support = supportPointsForLook(lookForPerson(person));
     if (world) {
@@ -820,6 +891,105 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
   const findAgent = (id: string | null): Agent | null => {
     if (!id) return null;
     return agentsRef.current.find((agent) => agent.person.id === id) ?? null;
+  };
+
+  /** Raycast the potted plants; returns the first plant index under a point. */
+  const pickPlant = (clientX: number, clientY: number): number | null => {
+    const world = worldRef.current;
+    const canvas = canvasRef.current;
+    if (!world || !canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return null;
+
+    NDC.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    world.raycaster.setFromCamera(NDC, world.camera);
+    const hits = world.raycaster.intersectObjects(
+      world.plantPickTargets,
+      false,
+    );
+    for (const hit of hits) {
+      const index = hit.object.userData.plantIndex;
+      if (typeof index === "number") return index;
+    }
+    return null;
+  };
+
+  /** Raycast the vending machine hit box under a point. */
+  const pickVending = (clientX: number, clientY: number): boolean => {
+    const world = worldRef.current;
+    const canvas = canvasRef.current;
+    if (!world || !canvas) return false;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return false;
+
+    NDC.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    world.raycaster.setFromCamera(NDC, world.camera);
+    return (
+      world.raycaster.intersectObjects(world.vendingPickTargets, false).length >
+      0
+    );
+  };
+
+  /** Roll a can out of the vending machine and send a chibi to collect it. */
+  const triggerVending = () => {
+    const world = worldRef.current;
+    if (!world) return;
+    const now = performance.now();
+    if (now < vendingReadyAtRef.current) return;
+
+    const can = world.dispenseCan();
+    const collector = startCanCollection(
+      agentsRef.current,
+      can.id,
+      can.floorX,
+      can.floorY,
+      Math.random,
+    );
+    if (!collector) {
+      world.collectCan(can.id);
+      return;
+    }
+    vendingReadyAtRef.current = now + VENDING_COOLDOWN_MS;
+  };
+
+  /** Send a random chibi to water the clicked plant; nag if clicked in spree. */
+  const triggerWatering = (plantIndex: number) => {
+    const chosen = startWatering(agentsRef.current, plantIndex, Math.random);
+
+    const now = performance.now();
+    const recent = plantClickTimesRef.current.filter(
+      (time) => now - time <= WATER_SPAM_WINDOW_MS,
+    );
+    recent.push(now);
+    plantClickTimesRef.current = recent;
+
+    if (recent.length >= WATER_SPAM_CLICKS) {
+      // Prefer the chibi just sent to water; if everyone is already busy
+      // watering, pop the line over one of them (or any available chibi).
+      const active = agentsRef.current.filter(
+        (agent) => !agent.entering && !agent.person.host,
+      );
+      const messenger =
+        chosen ??
+        agentsRef.current.find((agent) => agent.state === "watering") ??
+        active[Math.floor(Math.random() * active.length)] ??
+        agentsRef.current.find((agent) => !agent.entering) ??
+        null;
+      if (messenger) {
+        messenger.bubble = {
+          text: WATER_SPAM_MESSAGE,
+          ttl: 4.2,
+          delay: 0,
+        };
+        messenger.bubbleCooldown = Math.max(messenger.bubbleCooldown, 4.2);
+      }
+    }
   };
 
   /** Project a screen point onto the plane a held character floats on. */
@@ -952,9 +1122,25 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         nextId = agent.person.id;
       }
     }
-    if (nextId === hoverRef.current) return;
-    hoverRef.current = nextId;
-    setHoverPerson(nextId && agent ? agent.person : null);
+    if (nextId !== hoverRef.current) {
+      hoverRef.current = nextId;
+      setHoverPerson(nextId && agent ? agent.person : null);
+    }
+    const nextPlant =
+      nextId === null && phaseRef.current === "entered"
+        ? pickPlant(event.clientX, event.clientY)
+        : null;
+    setHoverPlant((previous) =>
+      previous === nextPlant ? previous : nextPlant,
+    );
+    const nextVending =
+      nextId === null &&
+      nextPlant === null &&
+      phaseRef.current === "entered" &&
+      pickVending(event.clientX, event.clientY);
+    setHoverVending((previous) =>
+      previous === nextVending ? previous : nextVending,
+    );
   };
 
   /** Ends a drag: throws the character with the pointer's recent velocity. */
@@ -1025,13 +1211,26 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       if (agent?.person.host) requestFallRef.current();
       return;
     }
-    if (agent && canGrab(agent)) setSelected(agent.person);
+    if (agent && canGrab(agent)) {
+      setSelected(agent.person);
+      return;
+    }
+    if (!agent) {
+      const plantIndex = pickPlant(event.clientX, event.clientY);
+      if (plantIndex !== null) {
+        triggerWatering(plantIndex);
+        return;
+      }
+      if (pickVending(event.clientX, event.clientY)) triggerVending();
+    }
   };
 
   const handlePointerLeave = () => {
     if (dragRef.current?.dragging) return;
     hoverRef.current = null;
     setHoverPerson(null);
+    setHoverPlant(null);
+    setHoverVending(false);
   };
 
   const handlePointerCancel = (event: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -1072,6 +1271,23 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     }
   };
 
+  const canRegisterFromChat =
+    phase === "entered" && serviceAvailable && registrationOpen && !mine;
+  const chatRegisterHint = !serviceAvailable
+    ? "Registration is unavailable right now, but you can still read the chat."
+    : phase !== "entered"
+      ? "Mainak is dropping in… you can create a chibi in a moment."
+      : !registrationOpen
+        ? "The space is full right now, but you can still read the chat."
+        : "Create a chibi to join the room chat.";
+  const handleChatCreate = () => {
+    if (canRegisterFromChat) setCreator("create");
+  };
+  const handleChatOpenChange = (open: boolean) => {
+    chatOpenRef.current = open;
+    setChatOpen(open);
+  };
+
   return (
     <div
       className="relative h-full w-full overflow-hidden font-sans"
@@ -1099,7 +1315,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
                 ? phase === "suspended" && hoverPerson?.host
                   ? "cursor-pointer"
                   : "cursor-default"
-                : hoverPerson
+                : hoverPerson || hoverPlant !== null || hoverVending
                   ? "cursor-pointer"
                   : "cursor-grab active:cursor-grabbing"
           }`}
@@ -1129,8 +1345,96 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         </div>
       )}
 
-      {/* Minimal full-screen header */}
-      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-end gap-3 p-3 sm:p-5">
+      {/* Minimal full-screen header: iOS-style home button on the left,
+          room controls and the neon music toggle on the right. */}
+      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-3 p-3 sm:p-5">
+        {onExit && (
+          <div className="pointer-events-auto">
+            <button
+              type="button"
+              onClick={onExit}
+              aria-label="Back to desktop"
+              title="Back to desktop"
+              data-testid="people-home-button"
+              className="group relative flex size-14 items-center justify-center rounded-full bg-transparent p-0 text-white transition duration-200 hover:scale-[1.06] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white/70 active:scale-95 sm:size-[4.5rem]"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+                className="size-full overflow-visible drop-shadow-[0_4px_7px_rgba(0,0,0,0.34)]"
+              >
+                <defs>
+                  <linearGradient
+                    id="mdey-home-edge"
+                    x1="4"
+                    y1="4"
+                    x2="20"
+                    y2="21"
+                    gradientUnits="userSpaceOnUse"
+                  >
+                    <stop offset="0" stopColor="#ffffff" stopOpacity="0.9" />
+                    <stop offset="0.34" stopColor="#ffffff" stopOpacity="0.48" />
+                    <stop offset="0.68" stopColor="#c4e2ff" stopOpacity="0.3" />
+                    <stop offset="1" stopColor="#ffffff" stopOpacity="0.64" />
+                  </linearGradient>
+                  <filter
+                    id="mdey-home-glass-bloom"
+                    x="-30%"
+                    y="-30%"
+                    width="160%"
+                    height="160%"
+                    colorInterpolationFilters="sRGB"
+                  >
+                    <feGaussianBlur stdDeviation="0.16" result="blur" />
+                    <feMerge>
+                      <feMergeNode in="blur" />
+                      <feMergeNode in="SourceGraphic" />
+                    </feMerge>
+                  </filter>
+                </defs>
+
+                {/* Simple flush-roof house with a rounded door opening that
+                    meets the floor. Faint glass underlay, gradient rim and
+                    subtle specular highlights give the edges a glass look. */}
+                <g
+                  filter="url(#mdey-home-glass-bloom)"
+                  fill="none"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <g stroke="rgba(255,255,255,0.15)" strokeWidth="2.25">
+                    <path d="M4.5 11.1 12 4.8l7.5 6.3v7c0 .95-.77 1.7-1.7 1.7H6.2c-.94 0-1.7-.76-1.7-1.7v-7Z" />
+                    <path d="M9.9 19.8v-3.8c0-1.16.94-2.1 2.1-2.1s2.1.94 2.1 2.1v3.8" />
+                  </g>
+                  <g stroke="url(#mdey-home-edge)" strokeWidth="1.4">
+                    <path d="M4.5 11.1 12 4.8l7.5 6.3v7c0 .95-.77 1.7-1.7 1.7H6.2c-.94 0-1.7-.76-1.7-1.7v-7Z" />
+                    <path d="M9.9 19.8v-3.8c0-1.16.94-2.1 2.1-2.1s2.1.94 2.1 2.1v3.8" />
+                  </g>
+                  <path
+                    d="M5.55 10.8 12 5.45l2.6 2.2"
+                    stroke="rgba(255,255,255,0.82)"
+                    strokeWidth="0.52"
+                  />
+                  <path
+                    d="M5.7 12.1v5.6"
+                    stroke="rgba(255,255,255,0.56)"
+                    strokeWidth="0.46"
+                  />
+                  <path
+                    d="M18.3 12.5v4.8"
+                    stroke="rgba(255,255,255,0.32)"
+                    strokeWidth="0.42"
+                  />
+                  <path
+                    d="M10.6 19v-3"
+                    stroke="rgba(255,255,255,0.4)"
+                    strokeWidth="0.4"
+                  />
+                </g>
+              </svg>
+            </button>
+          </div>
+        )}
         <div className="pointer-events-auto flex items-center gap-2">
           {rosterLoaded && (
             <button
@@ -1138,7 +1442,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
               onClick={handleCreateClick}
               disabled={createDisabled}
               title={createTitle}
-              className="flex items-center gap-2 rounded-full border border-white/20 bg-white/90 px-3.5 py-2 text-xs font-semibold text-[#0b0f16] transition hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/10 disabled:text-white/40 disabled:backdrop-blur-md"
+              className="flex shrink-0 items-center gap-2 rounded-full border border-white/20 bg-white/90 px-3.5 py-2 text-xs font-semibold whitespace-nowrap text-[#0b0f16] transition hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/10 disabled:text-white/40 disabled:backdrop-blur-md"
             >
               {createLabel}
             </button>
@@ -1147,7 +1451,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
             <button
               type="button"
               onClick={onExit}
-              className="flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3.5 py-2 text-xs text-white/80 backdrop-blur-md transition hover:border-white/30 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60"
+              className="hidden items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3.5 py-2 text-xs text-white/80 backdrop-blur-md transition hover:border-white/30 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60 sm:flex"
             >
               Exit space
               <kbd className="rounded border border-white/15 bg-black/30 px-1.5 py-0.5 font-sans text-[10px] text-white/50">
@@ -1155,6 +1459,11 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
               </kbd>
             </button>
           )}
+          <PeopleMusicToggle
+            playing={musicPlaying}
+            ready={musicStatus === "ready"}
+            onToggle={() => musicControlsRef.current?.togglePlayback()}
+          />
         </div>
       </header>
 
@@ -1182,7 +1491,21 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         </div>
       )}
 
-      <PeopleMusicPlayer />
+      <PeopleMusicPlayer
+        ref={musicControlsRef}
+        onPlayingChange={setMusicPlaying}
+        onStatusChange={setMusicStatus}
+      />
+
+      <PeopleChat
+        open={chatOpen}
+        onOpenChange={handleChatOpenChange}
+        roster={roster}
+        mine={mine}
+        canRegister={canRegisterFromChat}
+        registerHint={chatRegisterHint}
+        onCreateChibi={handleChatCreate}
+      />
 
       {selected &&
         !creator &&

@@ -57,17 +57,20 @@ try {
   for (const statement of statements) {
     await sql.query(statement);
   }
-  const rows = await sql`
-    select column_name
-    from information_schema.columns
-    where table_name = 'visitor_chibis'
-    order by ordinal_position
-  `;
-  console.log(
-    `Migration applied. visitor_chibis columns: ${rows
-      .map((row) => row.column_name)
-      .join(", ")}`,
-  );
+  const tables = ["visitor_chibis", "chat_messages"];
+  for (const table of tables) {
+    const rows = await sql`
+      select column_name
+      from information_schema.columns
+      where table_name = ${table}
+      order by ordinal_position
+    `;
+    console.log(
+      `Migration applied. ${table} columns: ${rows
+        .map((row) => row.column_name)
+        .join(", ")}`,
+    );
+  }
 } catch (error) {
   console.error("Migration failed:", error);
   process.exit(1);

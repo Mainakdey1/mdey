@@ -90,6 +90,20 @@ export function pickCoffeeLine(
   return lines[Math.floor(rand() * lines.length)];
 }
 
+/** Lines a chibi says while heading over to grab a vended can. */
+export const CAN_LINES = [
+  "ooh a cold one",
+  "ah needed a cold one today",
+  "don't mind if I do",
+  "free soda !!",
+] as const;
+
+export const CAN_PICKUP_LINE = "refreshing";
+
+export function pickCanLine(rand: () => number = Math.random) {
+  return CAN_LINES[Math.floor(rand() * CAN_LINES.length)];
+}
+
 export function pickLine(
   relation: Relation,
   rand: () => number = Math.random,

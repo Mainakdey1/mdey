@@ -19,6 +19,12 @@ export interface CharacterRig {
   rightLeg: THREE.Group;
   /** Takeaway cup held on a coffee run; hidden until picked up. */
   cup: THREE.Group;
+  /** Watering can held on a plant-watering trip; hidden until assigned. */
+  can: THREE.Group;
+  /** Brief blue water stream shown while pouring from the can. */
+  canWater: THREE.Group;
+  /** Soda can held while sipping a drink collected from the vending machine. */
+  soda: THREE.Group;
 }
 
 const BOX = new THREE.BoxGeometry(1, 1, 1);
@@ -325,7 +331,83 @@ export function buildCharacter(look: Look): CharacterRig {
   cup.visible = false;
   rightArm.add(cup);
 
-  return { group, body, head, leftArm, rightArm, leftLeg, rightLeg, cup };
+  // A chunky sky-blue watering can for plant-care trips.
+  const can = new THREE.Group();
+  const canBlue = material("#58c4f2", { roughness: 0.34, metalness: 0.42 });
+  const canDeep = material("#2f82b4", { roughness: 0.4, metalness: 0.36 });
+  const canLight = material("#a8e6ff", { roughness: 0.28, metalness: 0.24 });
+  const waterMat = material("#8fe6ff", {
+    roughness: 0.16,
+    metalness: 0.04,
+    emissive: "#2ea6e4",
+    emissiveIntensity: 0.55,
+    transparent: true,
+    opacity: 0.82,
+  });
+  // Body, decorative band and rolled top rim.
+  can.add(box(0.25, 0.24, 0.27, canBlue, 0, 0.12, 0, true));
+  can.add(box(0.26, 0.055, 0.28, canLight, 0, 0.085, 0, true));
+  can.add(box(0.29, 0.04, 0.31, canDeep, 0, 0.255, 0, true));
+  // Top carry handle loop.
+  can.add(box(0.045, 0.17, 0.05, canDeep, -0.09, 0.35, -0.03, true));
+  can.add(box(0.045, 0.17, 0.05, canDeep, 0.09, 0.35, -0.03, true));
+  can.add(box(0.23, 0.05, 0.05, canDeep, 0, 0.44, -0.03, true));
+  // Long spout rising forward to a wide rose head.
+  const spout = box(0.07, 0.07, 0.36, canBlue, 0.04, 0.2, 0.235, true);
+  spout.rotation.x = -0.34;
+  can.add(spout);
+  const rose = box(0.16, 0.045, 0.085, canLight, 0.04, 0.3, 0.395, true);
+  rose.rotation.x = -0.34;
+  can.add(rose);
+  can.add(box(0.11, 0.055, 0.03, canDeep, 0.04, 0.3, 0.445, true));
+  // Falling water stream, shown only while watering.
+  const canWater = new THREE.Group();
+  const drops: [number, number, number, number][] = [
+    [0.04, 0.29, 0.48, 0.055],
+    [0.04, 0.21, 0.535, 0.048],
+    [0.04, 0.12, 0.58, 0.052],
+    [0.04, 0.03, 0.615, 0.042],
+  ];
+  for (const [x, y, z, size] of drops) {
+    canWater.add(box(size, size, size, waterMat, x, y, z));
+  }
+  canWater.visible = false;
+  can.add(canWater);
+  // Rides at the hand like the cup; counter-rotates the carry pose.
+  can.position.set(0, -0.58, 0.04);
+  can.rotation.x = 1.05;
+  can.visible = false;
+  rightArm.add(can);
+
+  // Small soda can for sipping a drink collected from the vending machine.
+  const soda = new THREE.Group();
+  const sodaTeal = material("#2ec4b6", { roughness: 0.32, metalness: 0.5 });
+  const sodaCream = material("#f7f3ea", { roughness: 0.42, metalness: 0.16 });
+  const sodaCoral = material("#ff6b8a", { roughness: 0.36, metalness: 0.4 });
+  const sodaMetal = material("#cfd8df", { roughness: 0.2, metalness: 0.9 });
+  soda.add(box(0.125, 0.22, 0.125, sodaTeal, 0, 0.11, 0, true));
+  soda.add(box(0.13, 0.08, 0.13, sodaCream, 0, 0.11, 0, true));
+  soda.add(box(0.132, 0.026, 0.132, sodaCoral, 0, 0.11, 0, true));
+  soda.add(box(0.134, 0.022, 0.134, sodaMetal, 0, 0.22, 0, true));
+  soda.add(box(0.134, 0.022, 0.134, sodaMetal, 0, 0.0, 0, true));
+  soda.position.set(0, -0.58, 0.05);
+  soda.rotation.x = 1.05;
+  soda.visible = false;
+  rightArm.add(soda);
+
+  return {
+    group,
+    body,
+    head,
+    leftArm,
+    rightArm,
+    leftLeg,
+    rightLeg,
+    cup,
+    can,
+    canWater,
+    soda,
+  };
 }
 
 interface LimbPose {

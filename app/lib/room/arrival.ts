@@ -4,8 +4,10 @@
 
 import * as THREE from "three";
 import {
+  CHRISTMAS_TREE,
   COFFEE_MACHINE,
   FLOOR_RADIUS,
+  JUKEBOX_TABLE,
   PLANT_ROW,
   PLANT_ROW_POTS,
   VENDING_MACHINE,
@@ -44,6 +46,10 @@ const COFFEE_CLEARANCE = 2.6;
 const PLANT_CLEARANCE = 1.55;
 /** Vending machine body plus a little walking clearance. */
 const VENDING_CLEARANCE = 2.35;
+/** Christmas tree skirt plus clearance. */
+const CHRISTMAS_TREE_CLEARANCE = 2.25;
+/** Jukebox table plus clearance. */
+const JUKEBOX_TABLE_CLEARANCE = 2.2;
 
 interface CircleObstacle extends FloorPoint {
   radius: number;
@@ -56,6 +62,8 @@ interface CircleObstacle extends FloorPoint {
 const ARRIVAL_OBSTACLES: readonly CircleObstacle[] = [
   { x: COFFEE_MACHINE.x, y: COFFEE_MACHINE.y, radius: COFFEE_CLEARANCE },
   { x: VENDING_MACHINE.x, y: VENDING_MACHINE.y, radius: VENDING_CLEARANCE },
+  { x: CHRISTMAS_TREE.x, y: CHRISTMAS_TREE.y, radius: CHRISTMAS_TREE_CLEARANCE },
+  { x: JUKEBOX_TABLE.x, y: JUKEBOX_TABLE.y, radius: JUKEBOX_TABLE_CLEARANCE },
   ...PLANT_ROW_POTS.map((offset) => ({
     x: PLANT_ROW.x + offset,
     y: PLANT_ROW.y,

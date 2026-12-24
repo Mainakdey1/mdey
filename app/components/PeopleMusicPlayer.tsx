@@ -11,10 +11,9 @@ import {
 } from "react";
 
 /**
- * Two official YouTube uploads (Daft Punk / PharrellWilliamsVEVO) on a loop:
- * Get Lucky always opens first, then Happy, then back to Get Lucky. The video
- * stays a visible, un-proxied YouTube embed so YouTube serves the ads and
- * counts the views.
+ * Official YouTube uploads on a loop. A random track opens the session and
+ * when one ends a different random track is picked; the video stays a visible,
+ * un-proxied YouTube embed so YouTube serves the ads and counts the views.
  */
 const PLAYLIST = [
   {
@@ -27,7 +26,37 @@ const PLAYLIST = [
     title: "Happy",
     artist: "Pharrell Williams",
   },
+  {
+    id: "NF-kLy44Hls",
+    title: "Lose Yourself to Dance",
+    artist: "Daft Punk · Pharrell Williams · Nile Rodgers",
+  },
+  {
+    id: "VWSRtPTmRr4",
+    title: "Gust of Wind",
+    artist: "Pharrell Williams · Daft Punk",
+  },
+  {
+    id: "qeMFqkcPYcg",
+    title: "Sweet Dreams (Are Made of This)",
+    artist: "Eurythmics",
+  },
+  {
+    id: "r2LpOUwca94",
+    title: "Light It Up (Remix)",
+    artist: "Major Lazer · Nyla · Fuse ODG",
+  },
 ] as const;
+
+/** Random playlist position, avoiding the track that just played. */
+function randomTrackIndex(exclude = -1) {
+  if (PLAYLIST.length <= 1) return 0;
+  let index = Math.floor(Math.random() * PLAYLIST.length);
+  if (index === exclude) {
+    index = (index + 1 + Math.floor(Math.random() * (PLAYLIST.length - 1))) % PLAYLIST.length;
+  }
+  return index;
+}
 
 export type PeopleMusicStatus = "loading" | "ready" | "error";
 
@@ -36,6 +65,9 @@ export interface PeopleMusicControls {
 }
 
 interface PeopleMusicPlayerProps {
+  /** Whether the expanded player is open above the dock. */
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   /** Reports whether the YouTube video is actually playing or paused. */
   onPlayingChange?: (playing: boolean) => void;
   /** Reports whether the player is still loading, ready or unavailable. */
@@ -241,25 +273,29 @@ function Equalizer({ playing }: { playing: boolean }) {
 }
 
 /**
- * Bottom-right YouTube card for the People space. It opens compact over the
- * video: clicking it expands the player and reveals transport controls
- * (previous / play-pause / next). Playback is driven through YouTube's IFrame
- * API; nothing is proxied or self-hosted.
+ * Dock-hosted YouTube card for the People space. It sits compact in the
+ * bottom macOS-style dock over the video: clicking it expands the player card
+ * upward and reveals transport controls (previous / play-pause / next).
+ * Playback is driven through YouTube's IFrame API; nothing is proxied or
+ * self-hosted.
  */
 const PeopleMusicPlayer = forwardRef<
   PeopleMusicControls,
   PeopleMusicPlayerProps
->(function PeopleMusicPlayer({ onPlayingChange, onStatusChange }, ref) {
-  const [expanded, setExpanded] = useState(false);
-  const [trackIndex, setTrackIndex] = useState(0);
+>(function PeopleMusicPlayer(
+  { open, onOpenChange, onPlayingChange, onStatusChange },
+  ref,
+) {
+  const expanded = open;
+  const [trackIndex, setTrackIndex] = useState<number>(() => randomTrackIndex());
   const [status, setStatus] = useState<PeopleMusicStatus>("loading");
   const [playing, setPlaying] = useState(false);
 
   const mountRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<YTPlayer | null>(null);
-  const trackIndexRef = useRef(0);
+  const trackIndexRef = useRef(trackIndex);
   const playingRef = useRef(false);
-  const wantsPlayRef = useRef(true);
+  const wantsPlayRef = useRef(false);
   const expandButtonRef = useRef<HTMLButtonElement>(null);
   const playButtonRef = useRef<HTMLButtonElement>(null);
   const focusAfterToggleRef = useRef(false);
@@ -312,7 +348,7 @@ const PeopleMusicPlayer = forwardRef<
           videoId: PLAYLIST[trackIndexRef.current].id,
           host: "https://www.youtube-nocookie.com",
           playerVars: {
-            autoplay: 1,
+            autoplay: 0,
             controls: 0,
             disablekb: 1,
             enablejsapi: 1,
@@ -347,7 +383,7 @@ const PeopleMusicPlayer = forwardRef<
               } else if (state === YT_PLAYER_STATE.ENDED) {
                 playingRef.current = false;
                 setPlaying(false);
-                switchTrack(trackIndexRef.current + 1);
+                switchTrack(randomTrackIndex(trackIndexRef.current));
               } else if (
                 state === YT_PLAYER_STATE.CUED ||
                 state === YT_PLAYER_STATE.UNSTARTED
@@ -392,27 +428,6 @@ const PeopleMusicPlayer = forwardRef<
     };
   }, [switchTrack]);
 
-  // Browsers often block unmuted autoplay. The first click or key press in
-  // the space (for example, clicking Mainak to drop him in) resumes playback.
-  useEffect(() => {
-    const unlock = () => {
-      const player = playerRef.current;
-      if (!player || !wantsPlayRef.current || playingRef.current) return;
-      try {
-        player.unMute();
-        player.playVideo();
-      } catch {
-        // Ignore; the next gesture or the play button will try again.
-      }
-    };
-    window.addEventListener("pointerdown", unlock, true);
-    window.addEventListener("keydown", unlock, true);
-    return () => {
-      window.removeEventListener("pointerdown", unlock, true);
-      window.removeEventListener("keydown", unlock, true);
-    };
-  }, []);
-
   // Move keyboard focus into the expanded player, and back to the card when
   // it collapses, so the click-to-expand overlay never strands focus.
   useEffect(() => {
@@ -436,13 +451,13 @@ const PeopleMusicPlayer = forwardRef<
 
   const expand = () => {
     focusAfterToggleRef.current = true;
-    setExpanded(true);
+    onOpenChange(true);
     resumePlayback();
   };
 
   const collapse = () => {
     focusAfterToggleRef.current = true;
-    setExpanded(false);
+    onOpenChange(false);
   };
 
   const togglePlayback = () => {
@@ -465,64 +480,67 @@ const PeopleMusicPlayer = forwardRef<
   const ready = status === "ready";
 
   return (
-    <div
-      className="pointer-events-none absolute right-3 bottom-3 z-40 sm:right-5 sm:bottom-5"
-      data-testid="people-music-player"
-    >
+    <div className="relative" data-testid="people-music-player">
       <section
         aria-label={`Music player: ${track.title} by ${track.artist}`}
         data-expanded={expanded}
         data-playing={playing}
         data-track-index={trackIndex}
-        className={`pointer-events-auto relative max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-3xl border border-white/15 bg-[#0b0e14]/70 text-white shadow-[0_22px_60px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-xl transition-[width] duration-300 ease-out ${
-          expanded ? "w-[22rem]" : "w-[14rem]"
+        className={`people-glass-icon pointer-events-auto relative flex flex-col overflow-hidden text-white transition-[width,height] duration-300 ease-out ${
+          expanded
+            ? "w-[22rem] max-w-[calc(100vw-1.5rem)] rounded-[2rem]"
+            : "size-[5.5rem] shrink-0 rounded-[1.625rem] md:size-[8.25rem] md:rounded-[2.25rem]"
         }`}
       >
         {/* Glassy sheen + translucent inner border */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/[0.11] via-transparent to-white/[0.04]"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/[0.08] via-transparent to-white/[0.03]"
         />
 
-        <header className="relative flex items-center gap-2.5 px-3 pt-2.5 pb-2">
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-white/[0.08] text-white/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]">
-            <NoteIcon />
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="text-[9px] leading-none font-semibold tracking-[0.22em] text-white/45 uppercase">
-              Now playing
-            </p>
-            <p className="mt-1 truncate text-[13px] leading-tight font-semibold text-white/95">
-              {track.title}
-            </p>
-          </div>
-          {expanded ? (
-            <Equalizer playing={playing} />
-          ) : (
-            <span className="rounded-full border border-white/15 bg-white/[0.07] px-1.5 py-0.5 text-[8px] font-semibold tracking-[0.16em] text-white/50 uppercase">
-              YT
+        {expanded && (
+          <header className="relative flex items-center gap-2.5 px-3 pt-2.5 pb-2">
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-white/35 bg-white/10 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.38)]">
+              <NoteIcon />
             </span>
-          )}
-          {expanded && (
+            <div className="min-w-0 flex-1">
+              <p className="text-[9px] leading-none font-semibold tracking-[0.22em] text-white/80 uppercase">
+                Now playing
+              </p>
+              <p className="mt-1 truncate text-[13px] leading-tight font-semibold text-white/95">
+                {track.title}
+              </p>
+            </div>
+            <Equalizer playing={playing} />
             <button
               type="button"
               onClick={collapse}
               aria-label="Collapse music player"
               title="Collapse player"
-              className="flex size-7 shrink-0 items-center justify-center rounded-full border border-white/15 bg-white/[0.07] text-white/70 transition hover:border-white/35 hover:bg-white/15 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70"
+              className="flex size-7 shrink-0 items-center justify-center rounded-full border border-white/35 bg-white/10 text-white/90 transition hover:border-white/55 hover:bg-white/20 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70"
             >
               <MinimizeIcon />
             </button>
-          )}
-        </header>
+          </header>
+        )}
 
         {/* The visible official YouTube embed. Inert while compact so clicks
             land on the expand overlay instead of YouTube's iframe. */}
         <div
           inert={!expanded || undefined}
-          className="relative mx-2.5 overflow-hidden rounded-2xl border border-white/15 bg-black/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),inset_0_0_0_1px_rgba(255,255,255,0.04)]"
+          className={
+            expanded
+              ? "relative mx-2.5 overflow-hidden rounded-2xl border border-white/30 bg-black/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.3),inset_0_0_0_1px_rgba(255,255,255,0.06)]"
+              : "people-icon-picture bg-black/35"
+          }
         >
-          <div className="relative aspect-video w-full">
+          <div
+            className={
+              expanded
+                ? "relative aspect-video w-full"
+                : "absolute top-1/2 left-1/2 aspect-video h-full w-auto -translate-x-1/2 -translate-y-1/2"
+            }
+          >
             <div
               ref={mountRef}
               className="absolute inset-0 h-full w-full [&_iframe]:absolute [&_iframe]:inset-0 [&_iframe]:h-full [&_iframe]:w-full [&_iframe]:border-0"
@@ -530,9 +548,11 @@ const PeopleMusicPlayer = forwardRef<
             {status === "loading" && (
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#11151c] text-white/55">
                 <Equalizer playing={false} />
-                <span className="text-[10px] font-medium tracking-[0.18em] uppercase">
-                  Tuning in…
-                </span>
+                {expanded && (
+                  <span className="text-[10px] font-medium tracking-[0.18em] uppercase">
+                    Tuning in…
+                  </span>
+                )}
               </div>
             )}
             {status === "error" && (
@@ -548,7 +568,7 @@ const PeopleMusicPlayer = forwardRef<
           </div>
         </div>
 
-        {expanded ? (
+        {expanded && (
           <div className="relative flex items-center gap-3 px-3 pt-2.5 pb-3">
             <div className="flex shrink-0 items-center gap-1.5">
               <button
@@ -557,7 +577,7 @@ const PeopleMusicPlayer = forwardRef<
                 disabled={!ready}
                 aria-label="Previous track"
                 title="Previous track"
-                className="flex size-8 items-center justify-center rounded-full border border-white/15 bg-white/[0.06] text-white/80 transition hover:border-white/35 hover:bg-white/15 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70 disabled:cursor-not-allowed disabled:opacity-40"
+                className="flex size-8 items-center justify-center rounded-full border border-white/35 bg-white/10 text-white/90 transition hover:border-white/55 hover:bg-white/25 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <PreviousIcon />
               </button>
@@ -578,7 +598,7 @@ const PeopleMusicPlayer = forwardRef<
                 disabled={!ready}
                 aria-label="Next track"
                 title="Next track"
-                className="flex size-8 items-center justify-center rounded-full border border-white/15 bg-white/[0.06] text-white/80 transition hover:border-white/35 hover:bg-white/15 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70 disabled:cursor-not-allowed disabled:opacity-40"
+                className="flex size-8 items-center justify-center rounded-full border border-white/35 bg-white/10 text-white/90 transition hover:border-white/55 hover:bg-white/25 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <NextIcon />
               </button>
@@ -588,13 +608,13 @@ const PeopleMusicPlayer = forwardRef<
               <p className="truncate text-xs font-semibold text-white/95">
                 {track.title}
               </p>
-              <p className="mt-0.5 truncate text-[10px] text-white/45">
+              <p className="mt-0.5 truncate text-[10px] text-white/70">
                 {track.artist}
               </p>
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
-              <span className="rounded-full border border-white/10 bg-black/25 px-2 py-0.5 text-[9px] font-medium tabular-nums text-white/45">
+              <span className="rounded-full border border-white/30 bg-white/10 px-2 py-0.5 text-[9px] font-medium tabular-nums text-white/80">
                 {trackIndex + 1}/{PLAYLIST.length}
               </span>
               <a
@@ -603,7 +623,7 @@ const PeopleMusicPlayer = forwardRef<
                 rel="noreferrer"
                 aria-label="Open this video on YouTube"
                 title="Open on YouTube"
-                className="flex size-7 items-center justify-center rounded-full text-white/45 transition hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70"
+                className="flex size-7 items-center justify-center rounded-full text-white/75 transition hover:bg-white/15 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true" className="size-3.5">
                   <path
@@ -618,24 +638,6 @@ const PeopleMusicPlayer = forwardRef<
               </a>
             </div>
           </div>
-        ) : (
-          <div className="relative flex items-center gap-2 px-3 pt-2 pb-2.5">
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[11px] leading-snug font-medium text-white/80">
-                {track.artist}
-              </p>
-              <p className="truncate text-[10px] leading-snug text-white/40">
-                {status === "error"
-                  ? "Tap to open player"
-                  : playing
-                    ? "Playing on YouTube"
-                    : "Click to open player"}
-              </p>
-            </div>
-            <span className="shrink-0 rounded-full border border-white/15 bg-white/[0.08] px-2.5 py-1 text-[9px] font-semibold tracking-[0.12em] text-white/65 uppercase">
-              Open
-            </span>
-          </div>
         )}
 
         {!expanded && (
@@ -645,7 +647,7 @@ const PeopleMusicPlayer = forwardRef<
             onClick={expand}
             aria-label="Expand music player"
             title="Open player"
-            className="absolute inset-0 z-30 cursor-pointer rounded-3xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white/80"
+            className="absolute inset-0 z-30 cursor-pointer rounded-[2rem] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white/80"
           />
         )}
       </section>

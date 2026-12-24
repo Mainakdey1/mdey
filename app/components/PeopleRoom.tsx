@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 import * as THREE from "three";
 import {
   PEOPLE,
+  RESIDENT_PEOPLE,
   lookForPerson,
   type Person,
 } from "../lib/people";
@@ -36,7 +37,9 @@ import {
   spawnAgent,
   spawnArrivingAgent,
   startCanCollection,
+  startDanceParty,
   startWatering,
+  stopDanceParty,
   throwAgent,
   updateAgents,
   type Agent,
@@ -48,11 +51,17 @@ import {
   type PeopleResponse,
 } from "../lib/visitor";
 import CharacterCreator from "./CharacterCreator";
-import PeopleChat from "./PeopleChat";
+import PeopleChat, { PeopleChatLauncher } from "./PeopleChat";
+import { DISCO_FLOOR, ICON_ANCHORS } from "../lib/room/scene";
 import PeopleMusicPlayer, {
   type PeopleMusicControls,
   type PeopleMusicStatus,
 } from "./PeopleMusicPlayer";
+import PeopleChibiEditorToggle from "./PeopleChibiEditorToggle";
+import PeopleDock, {
+  PEOPLE_DOCK_TILE,
+  type PeopleDockItem,
+} from "./PeopleDock";
 import PeopleMusicToggle from "./PeopleMusicToggle";
 import PersonProfile from "./PersonProfile";
 
@@ -80,6 +89,17 @@ const WATER_SPAM_CLICKS = 3;
 const WATER_SPAM_MESSAGE = "maybe you're the one that needs some water";
 /** Minimum gap between vending-machine dispenses. */
 const VENDING_COOLDOWN_MS = 10_000;
+/** Half-width of the 4m x 4m floor block (click target). */
+const DANCE_TILE_HALF = 2;
+const DANCE_TILE_PLANE_Y = 0.034;
+
+interface DanceTileState {
+  x: number;
+  y: number;
+  party: boolean;
+  /** Clicking the floor while the ball is down keeps it raised while music plays. */
+  suppressed: boolean;
+}
 
 /**
  * Host entrance: the space opens on a close-up POV of Mainak suspended high
@@ -98,9 +118,9 @@ const HOST_ZOOM_HOLD = 0.16;
 const HOST_ZOOM_TIME = 1.9;
 /** Camera pose relative to the host's feet for the opening close-up POV. */
 const HOST_POV = {
-  offsetX: 0.55,
-  eyeY: 1.55,
-  offsetZ: 5.05,
+  offsetX: 0.76,
+  eyeY: 1.66,
+  offsetZ: 6.7,
   targetY: 1.22,
 };
 
@@ -185,6 +205,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
   const [creator, setCreator] = useState<"create" | "edit" | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const chatOpenRef = useRef(false);
+  const [musicOpen, setMusicOpen] = useState(false);
   const [musicPlaying, setMusicPlaying] = useState(false);
   const [musicStatus, setMusicStatus] =
     useState<PeopleMusicStatus>("loading");
@@ -193,11 +214,22 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
   const [hoverPerson, setHoverPerson] = useState<Person | null>(null);
   const [hoverPlant, setHoverPlant] = useState<number | null>(null);
   const [hoverVending, setHoverVending] = useState(false);
+  const [hoverChristmasTree, setHoverChristmasTree] = useState(false);
+  const [hoverJukebox, setHoverJukebox] = useState(false);
+  const [hoverDanceTile, setHoverDanceTile] = useState(false);
   const plantClickTimesRef = useRef<number[]>([]);
   const vendingReadyAtRef = useRef(0);
+  const christmasLightsRef = useRef(true);
+  const musicPlayingRef = useRef(false);
+  const danceTileRef = useRef<DanceTileState | null>(null);
   const [heldId, setHeldId] = useState<string | null>(null);
   const [selected, setSelected] = useState<Person | null>(null);
   const [failed, setFailed] = useState(false);
+
+  // Mirror music state into a ref so the long-lived 3D frame loop can read it.
+  useEffect(() => {
+    musicPlayingRef.current = musicPlaying;
+  }, [musicPlaying]);
 
   // Build the 3D world, spawn the crowd, and run the loop.
   useEffect(() => {
@@ -215,7 +247,10 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     }
     worldRef.current = world;
 
-    const agents = createAgents(PEOPLE);
+    // Start with the host only. Resident chibis are queued with the database
+    // visitors below and sprint in from off-screen once he lands.
+    const hostOnly = PEOPLE.filter((person) => person.host);
+    const agents = createAgents(hostOnly);
     agentsRef.current = agents;
     const rigs = new Map<string, CharacterRig>();
     rigsRef.current = rigs;
@@ -331,9 +366,16 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       pendingVisitorsRef.current = [];
       spawnVisitorList(queued);
     };
+    // Resident cast arrives through the same off-screen run-in as visitors;
+    // they are client-side only and never stored in the database.
+    pendingVisitorsRef.current = [...RESIDENT_PEOPLE];
 
     // Chirp softly whenever two chibis start a conversation.
     chime.attach();
+
+    // The tree starts lit; the mirror ball starts retracted.
+    canvas.dataset.christmasLights = "1";
+    canvas.dataset.discoBall = "up";
 
     const reduceMotion = window.matchMedia(
       "(prefers-reduced-motion: reduce)",
@@ -457,6 +499,80 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         onCanCollected: (canId) => world.collectCan(canId),
       });
 
+      // Expose lightweight group diagnostics for tests / debugging.
+      let groupedNow = 0;
+      let arrivingNow = 0;
+      let walkingNow = 0;
+      const groupCounts = new Map<number, number>();
+      for (const agent of agents) {
+        if (agent.state === "arriving") arrivingNow += 1;
+        if (agent.moving) walkingNow += 1;
+        if (agent.state !== "group" || !agent.groupTrip) continue;
+        groupedNow += 1;
+        const id = agent.groupTrip.groupId;
+        groupCounts.set(id, (groupCounts.get(id) ?? 0) + 1);
+      }
+      canvas.dataset.grouped = String(groupedNow);
+      canvas.dataset.arriving = String(arrivingNow);
+      canvas.dataset.walking = String(walkingNow);
+      canvas.dataset.groupAreas = String(groupCounts.size);
+      canvas.dataset.groupLayout = [...groupCounts.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([id, count]) => `${id}:${count}`)
+        .join(",");
+
+      // Fixed 4 x 4 RGB disco floor while music is playing. The mirror ball
+      // drops and the chibis dance for as long as the music plays; clicking
+      // the floor draws the ball back up (or brings it back down).
+      const tileMusicOn =
+        musicPlayingRef.current && entrancePhase === "entered";
+      const activeTile = danceTileRef.current;
+      if (!tileMusicOn) {
+        if (activeTile) {
+          if (activeTile.party) stopDanceParty(agents, Math.random);
+          world.hideDanceTile();
+          world.setDiscoBallLowered(false);
+          danceTileRef.current = null;
+          delete canvas.dataset.danceTile;
+          delete canvas.dataset.danceParty;
+          canvas.dataset.discoBall = "up";
+          setHoverDanceTile(false);
+        }
+      } else if (!activeTile) {
+        // Music just started (or resumed): show the floor, lower the ball and
+        // start the dance on the same frame if any chibi is free.
+        const tile: DanceTileState = {
+          x: DISCO_FLOOR.x,
+          y: DISCO_FLOOR.y,
+          party: false,
+          suppressed: false,
+        };
+        danceTileRef.current = tile;
+        world.showDanceTile(tile.x, tile.y, true);
+        world.setDiscoBallLowered(true);
+        canvas.dataset.danceTile = `${tile.x},${tile.y}`;
+        canvas.dataset.danceParty = "0";
+        canvas.dataset.discoBall = "down";
+        setHoverDanceTile(false);
+      } else if (!activeTile.party && !activeTile.suppressed) {
+        // Keep retrying until visitors have arrived and someone can dance.
+        const wanted = Math.random() < 0.55 ? 3 : 4;
+        const dancers = startDanceParty(
+          agents,
+          activeTile.x,
+          activeTile.y,
+          wanted,
+          Math.random,
+        );
+        if (dancers.length > 0) {
+          activeTile.party = true;
+          world.showDanceTile(activeTile.x, activeTile.y, true);
+          world.setDiscoBallLowered(true);
+          canvas.dataset.danceParty = "1";
+          canvas.dataset.discoBall = "down";
+        }
+      }
+
       for (const agent of agents) {
         const rig = rigs.get(agent.person.id);
         if (!rig) continue;
@@ -465,6 +581,8 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
           agent.state === "watering" && agent.watering?.phase === "watering";
         const drinking =
           agent.state === "collecting" && agent.canTrip?.phase === "drinking";
+        const dancing =
+          agent.state === "dancing" && agent.danceTrip?.phase === "dancing";
         rig.can.visible = agent.watering !== null;
         rig.canWater.visible = pouring;
         rig.soda.visible = drinking;
@@ -546,7 +664,9 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
           ((agent.state === "walk" ||
             agent.state === "coffee" ||
             agent.state === "watering" ||
-            agent.state === "collecting") &&
+            agent.state === "collecting" ||
+            agent.state === "dancing" ||
+            agent.state === "group") &&
             agent.moving) ||
           sprinting ||
           (returning &&
@@ -641,7 +761,40 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
             0,
             0,
           );
-          if (pouring) {
+          if (dancing) {
+            // Bounce, wave and twist on the lit dance floor.
+            const amp = reduceMotion ? 0.45 : 1;
+            const beat = time * 0.0105 + agent.x * 0.7 + agent.y * 0.3;
+            const sway = Math.sin(beat);
+            const hop = Math.abs(Math.sin(beat));
+            rig.leftLeg.rotation.set(
+              Math.max(0, sway) * 0.42 * amp,
+              0,
+              -0.12 * amp,
+            );
+            rig.rightLeg.rotation.set(
+              Math.max(0, -sway) * 0.42 * amp,
+              0,
+              0.12 * amp,
+            );
+            rig.leftArm.rotation.set(
+              -0.4 - hop * 0.85 * amp,
+              0,
+              (-0.6 - 0.25 * hop) * amp,
+            );
+            rig.rightArm.rotation.set(
+              -0.4 + sway * 0.55 * amp - 0.3 * hop * amp,
+              0,
+              (0.6 + 0.25 * hop) * amp,
+            );
+            rig.body.position.y = hop * 0.075 * amp;
+            rig.body.rotation.set(0, 0, sway * 0.13 * amp);
+            rig.head.rotation.set(
+              -0.05,
+              Math.sin(beat * 0.5) * 0.22 * amp,
+              sway * 0.09 * amp,
+            );
+          } else if (pouring) {
             // Tip the watering can toward the plant and pour steadily.
             const pourWobble = Math.sin(time * 0.007 + agent.x * 2) * 0.035;
             rig.leftLeg.rotation.set(0, 0, 0);
@@ -723,6 +876,16 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       visitorsReleasedRef.current = false;
       spawnPendingVisitorsRef.current = () => {};
       requestFallRef.current = () => {};
+      danceTileRef.current = null;
+      delete canvas.dataset.danceTile;
+      delete canvas.dataset.grouped;
+      delete canvas.dataset.arriving;
+      delete canvas.dataset.walking;
+      delete canvas.dataset.groupAreas;
+      delete canvas.dataset.groupLayout;
+      delete canvas.dataset.danceParty;
+      delete canvas.dataset.discoBall;
+      delete canvas.dataset.christmasLights;
     };
   }, []);
 
@@ -739,12 +902,24 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         const data = (await response.json()) as PeopleResponse;
         if (cancelled) return;
 
-        pendingVisitorsRef.current = data.people.filter(
-          (person) => !person.host,
+        const residentIds = new Set(RESIDENT_PEOPLE.map((person) => person.id));
+        const dbVisitors = data.people.filter(
+          (person) => !person.host && !residentIds.has(person.id),
         );
+        const serverHost =
+          data.people.find((person) => person.host) ??
+          PEOPLE.find((person) => person.host);
+        pendingVisitorsRef.current = [
+          ...RESIDENT_PEOPLE,
+          ...dbVisitors,
+        ];
         if (visitorsReleasedRef.current) spawnPendingVisitorsRef.current();
 
-        setRoster(data.people);
+        setRoster(
+          serverHost
+            ? [serverHost, ...RESIDENT_PEOPLE, ...dbVisitors]
+            : [...RESIDENT_PEOPLE, ...dbVisitors],
+        );
         setMine(data.mine);
         setRegistrationOpen(data.registrationOpen);
         setServiceAvailable(data.serviceAvailable);
@@ -788,10 +963,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     if (mode === "create" || !existing) {
       // A new chibi pops in near the front of the crowd.
       if (world) {
-        const agent = spawnAgent(agents, person, Math.random, {
-          x: 0,
-          y: 3.4,
-        });
+        const agent = spawnAgent(agents, person, Math.random);
         const rig = world.addCharacter(person.id, lookForPerson(person));
         rig.group.position.set(agent.x, 0, agent.y);
         rig.group.quaternion.setFromAxisAngle(UP, agent.angle);
@@ -934,6 +1106,127 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       world.raycaster.intersectObjects(world.vendingPickTargets, false).length >
       0
     );
+  };
+
+  /** Raycast the Christmas tree hit box under a point. */
+  const pickChristmasTree = (clientX: number, clientY: number): boolean => {
+    const world = worldRef.current;
+    const canvas = canvasRef.current;
+    if (!world || !canvas) return false;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return false;
+
+    NDC.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    world.raycaster.setFromCamera(NDC, world.camera);
+    return (
+      world.raycaster.intersectObjects(
+        world.christmasTreePickTargets,
+        false,
+      ).length > 0
+    );
+  };
+
+  /** Raycast the jukebox table hit box under a point. */
+  const pickJukebox = (clientX: number, clientY: number): boolean => {
+    const world = worldRef.current;
+    const canvas = canvasRef.current;
+    if (!world || !canvas) return false;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return false;
+
+    NDC.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    world.raycaster.setFromCamera(NDC, world.camera);
+    return (
+      world.raycaster.intersectObjects(world.jukeboxPickTargets, false).length >
+      0
+    );
+  };
+
+  /** Clicking the tabletop boombox starts or pauses the room music. */
+  const triggerJukebox = () => {
+    musicControlsRef.current?.togglePlayback();
+  };
+
+  /** Toggle the Christmas tree lights on/off. */
+  const triggerChristmasTree = () => {
+    const next = !christmasLightsRef.current;
+    christmasLightsRef.current = next;
+    worldRef.current?.setChristmasLights(next);
+    if (canvasRef.current) {
+      canvasRef.current.dataset.christmasLights = next ? "1" : "0";
+    }
+  };
+
+  /** True when a screen point lands on the lit RGB dance tile. */
+  const isOverDanceTile = (clientX: number, clientY: number): boolean => {
+    const tile = danceTileRef.current;
+    const world = worldRef.current;
+    const canvas = canvasRef.current;
+    if (!tile || !world || !canvas) return false;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return false;
+
+    NDC.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    world.raycaster.setFromCamera(NDC, world.camera);
+    DRAG_PLANE.set(UP, -DANCE_TILE_PLANE_Y);
+    const hit = world.raycaster.ray.intersectPlane(DRAG_PLANE, DRAG_POINT);
+    if (!hit) return false;
+    return (
+      Math.abs(hit.x - tile.x) <= DANCE_TILE_HALF &&
+      Math.abs(hit.z - tile.y) <= DANCE_TILE_HALF
+    );
+  };
+
+  /**
+   * Clicking the lit floor toggles the party: when music is playing the ball
+   * is already down and chibis are dancing, so a click draws the ball back up
+   * and stops the dance; clicking again brings the ball down and restarts it.
+   */
+  const toggleDanceParty = () => {
+    const tile = danceTileRef.current;
+    const world = worldRef.current;
+    if (!tile || !world) return;
+
+    if (tile.party || !tile.suppressed) {
+      // Ball is down (or about to drop): draw it up and send dancers home.
+      stopDanceParty(agentsRef.current, Math.random);
+      tile.party = false;
+      tile.suppressed = true;
+      world.showDanceTile(tile.x, tile.y, false);
+      world.setDiscoBallLowered(false);
+      if (canvasRef.current) {
+        canvasRef.current.dataset.danceParty = "0";
+        canvasRef.current.dataset.discoBall = "up";
+      }
+      return;
+    }
+
+    // Ball up: bring it back down and send chibis to dance again.
+    const wanted = Math.random() < 0.55 ? 3 : 4;
+    const dancers = startDanceParty(
+      agentsRef.current,
+      tile.x,
+      tile.y,
+      wanted,
+      Math.random,
+    );
+    tile.suppressed = false;
+    tile.party = dancers.length > 0;
+    world.showDanceTile(tile.x, tile.y, true);
+    world.setDiscoBallLowered(true);
+    if (canvasRef.current) {
+      canvasRef.current.dataset.danceParty = tile.party ? "1" : "0";
+      canvasRef.current.dataset.discoBall = "down";
+    }
   };
 
   /** Roll a can out of the vending machine and send a chibi to collect it. */
@@ -1112,6 +1405,23 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     }
 
     if (pointerDownRef.current) return; // dragging the camera
+
+    // The lit RGB tile takes pointer priority so it stays clickable even if
+    // a chibi happens to wander across it.
+    if (isOverDanceTile(event.clientX, event.clientY)) {
+      if (hoverRef.current !== null) {
+        hoverRef.current = null;
+        setHoverPerson(null);
+      }
+      setHoverPlant(null);
+      setHoverVending(false);
+      setHoverChristmasTree(false);
+      setHoverJukebox(false);
+      setHoverDanceTile(true);
+      return;
+    }
+    setHoverDanceTile(false);
+
     const agent = findAgent(pick(event.clientX, event.clientY));
     let nextId: string | null = null;
     if (agent) {
@@ -1140,6 +1450,25 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       pickVending(event.clientX, event.clientY);
     setHoverVending((previous) =>
       previous === nextVending ? previous : nextVending,
+    );
+    const nextTree =
+      nextId === null &&
+      nextPlant === null &&
+      !nextVending &&
+      phaseRef.current === "entered" &&
+      pickChristmasTree(event.clientX, event.clientY);
+    setHoverChristmasTree((previous) =>
+      previous === nextTree ? previous : nextTree,
+    );
+    const nextJukebox =
+      nextId === null &&
+      nextPlant === null &&
+      !nextVending &&
+      !nextTree &&
+      phaseRef.current === "entered" &&
+      pickJukebox(event.clientX, event.clientY);
+    setHoverJukebox((previous) =>
+      previous === nextJukebox ? previous : nextJukebox,
     );
   };
 
@@ -1211,6 +1540,12 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       if (agent?.person.host) requestFallRef.current();
       return;
     }
+
+    if (isOverDanceTile(event.clientX, event.clientY)) {
+      toggleDanceParty();
+      return;
+    }
+
     if (agent && canGrab(agent)) {
       setSelected(agent.person);
       return;
@@ -1221,7 +1556,17 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         triggerWatering(plantIndex);
         return;
       }
-      if (pickVending(event.clientX, event.clientY)) triggerVending();
+      if (pickVending(event.clientX, event.clientY)) {
+        triggerVending();
+        return;
+      }
+      if (pickChristmasTree(event.clientX, event.clientY)) {
+        triggerChristmasTree();
+        return;
+      }
+      if (pickJukebox(event.clientX, event.clientY)) {
+        triggerJukebox();
+      }
     }
   };
 
@@ -1231,6 +1576,9 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     setHoverPerson(null);
     setHoverPlant(null);
     setHoverVending(false);
+    setHoverChristmasTree(false);
+    setHoverJukebox(false);
+    setHoverDanceTile(false);
   };
 
   const handlePointerCancel = (event: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -1242,31 +1590,15 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     ? roster.find((person) => person.id === mine.id) ?? personFromOwn(mine)
     : null;
   const ownSelected = Boolean(mine && selected && selected.id === mine.id);
-  const full = serviceAvailable && visitorCount >= visitorLimit;
-  const createLabel = mine
-    ? "Your chibi"
-    : registrationOpen
-      ? "Create your chibi"
-      : full
-        ? "Space is full"
-        : "Registration unavailable";
-  const createDisabled =
-    phase !== "entered" || (!mine && !registrationOpen);
-  const createTitle =
-    phase !== "entered"
-      ? "Mainak is dropping in…"
-      : mine
-        ? "Open your chibi"
-        : registrationOpen
-          ? "Register a chibi for this browser"
-          : full
-            ? "The space has reached its visitor limit."
-            : "Visitor registration is not configured right now.";
+  const registrationClosed = rosterLoaded && !registrationOpen;
+  // Enabled the moment the dock appears; only genuinely closed registration
+  // (or a full room) disables the card once that state has loaded.
+  const createDisabled = registrationClosed && !mine;
 
   const handleCreateClick = () => {
     if (mine) {
       if (ownPerson) setSelected(ownPerson);
-    } else if (registrationOpen) {
+    } else if (registrationOpen || !rosterLoaded) {
       setCreator("create");
     }
   };
@@ -1286,7 +1618,237 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
   const handleChatOpenChange = (open: boolean) => {
     chatOpenRef.current = open;
     setChatOpen(open);
+    if (open) setMusicOpen(false);
   };
+  const handleMusicOpenChange = (open: boolean) => {
+    setMusicOpen(open);
+    if (open) {
+      chatOpenRef.current = false;
+      setChatOpen(false);
+    }
+  };
+  // Oval orbit of glass icons around the scene, ordered left to right for
+  // the staggered page-flip entrance.
+  const orbitIconClass =
+    "people-glass-icon flex size-[5.5rem] shrink-0 items-center justify-center rounded-[1.625rem] p-0 text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/80 md:size-[8.25rem] md:rounded-[2.25rem]";
+  const orbitItems: PeopleDockItem[] = [
+    ...(onExit
+      ? [
+          {
+            key: "home",
+            hoverSound: true,
+            label: "Home",
+            anchor: ICON_ANCHORS.home,
+            className: chatOpen || musicOpen ? "people-orbit-mobile-hidden" : "",
+            content: (
+              <button
+                type="button"
+                onClick={onExit}
+                aria-label="Home — back to desktop"
+                data-testid="people-home-button"
+                className={orbitIconClass}
+              >
+                <span className="people-icon-picture bg-[radial-gradient(circle_at_50%_34%,rgba(255,209,102,0.45),rgba(54,72,120,0.68)_54%,rgba(10,14,28,0.86)_86%)]">
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 opacity-25 [background-image:radial-gradient(rgba(255,255,255,0.75)_1px,transparent_1.2px)] [background-size:9px_9px]"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-4 -right-3 size-14 rounded-full bg-[#ffd166]/30 blur-xl"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -bottom-4 -left-2 size-12 rounded-full bg-[#5cf4ff]/25 blur-xl"
+                  />
+                  <svg
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="relative size-9 text-white drop-shadow-[0_2px_5px_rgba(0,0,0,0.45)] md:size-12"
+                  >
+                    <path d="M4 10.7 12 4.3l8 6.4v7.2c0 1.05-.85 1.9-1.9 1.9H5.9c-1.05 0-1.9-.85-1.9-1.9v-7.2Z" />
+                    <path d="M9.7 19.8v-3.9a2.3 2.3 0 0 1 4.6 0v3.9" />
+                  </svg>
+                </span>
+              </button>
+            ),
+          },
+        ]
+      : []),
+    {
+      key: "chat",
+      hoverSound: true,
+      label: "Room Chat",
+      anchor: ICON_ANCHORS.chat,
+      className: musicOpen ? "people-orbit-mobile-hidden" : "",
+      content: (
+        <PeopleChatLauncher
+          count={roster.length}
+          open={chatOpen}
+          onToggle={() => handleChatOpenChange(!chatOpen)}
+        />
+      ),
+    },
+    {
+      key: "thoughts",
+      hoverSound: true,
+      label: "My thoughts",
+      anchor: ICON_ANCHORS.thoughts,
+      className: chatOpen || musicOpen ? "people-orbit-mobile-hidden" : "",
+      content: (
+        <a
+          href="/thoughts"
+          aria-label="My thoughts"
+          data-testid="people-thoughts-button"
+          className={orbitIconClass}
+        >
+          <span className="people-icon-picture bg-[radial-gradient(circle_at_50%_38%,rgba(94,234,212,0.38),rgba(76,74,180,0.66)_54%,rgba(12,14,34,0.88)_86%)]">
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 opacity-25 [background-image:radial-gradient(rgba(255,255,255,0.75)_1px,transparent_1.2px)] [background-size:9px_9px]"
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-4 -left-3 size-14 rounded-full bg-[#5eead4]/30 blur-xl"
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -right-3 -bottom-4 size-14 rounded-full bg-[#a78bfa]/30 blur-xl"
+            />
+            <svg
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="relative size-9 text-white drop-shadow-[0_2px_5px_rgba(0,0,0,0.45)] md:size-12"
+            >
+              <path
+                d="M7.2 15.9h9.4a3.7 3.7 0 0 0 .8-7.3 5.2 5.2 0 0 0-10-1.1A4.4 4.4 0 0 0 7.2 15.9Z"
+                fill="rgba(255,255,255,0.1)"
+              />
+              <circle cx="9.2" cy="11.6" r="0.95" fill="currentColor" stroke="none" />
+              <circle cx="12.1" cy="11.6" r="0.95" fill="currentColor" stroke="none" />
+              <circle cx="15" cy="11.6" r="0.95" fill="currentColor" stroke="none" />
+              <circle cx="8.6" cy="19.2" r="1.05" fill="currentColor" stroke="none" />
+              <circle cx="5.7" cy="21.1" r="0.65" fill="currentColor" stroke="none" />
+              <path d="m19.7 3.6.55 1.25 1.25.55-1.25.55-.55 1.25-.55-1.25-1.25-.55 1.25-.55Z" fill="#fff3c4" />
+            </svg>
+          </span>
+        </a>
+      ),
+    },
+    {
+      key: "chibi",
+      hoverSound: true,
+      label: "Chibi Editor",
+      anchor: ICON_ANCHORS.chibi,
+      className: chatOpen || musicOpen ? "people-orbit-mobile-hidden" : "",
+      content: (
+        <PeopleChibiEditorToggle
+          hasChibi={Boolean(mine)}
+          disabled={createDisabled}
+          onClick={handleCreateClick}
+        />
+      ),
+    },
+    {
+      key: "working",
+      hoverSound: true,
+      label: "What I'm working on rn",
+      anchor: ICON_ANCHORS.working,
+      className: chatOpen || musicOpen ? "people-orbit-mobile-hidden" : "",
+      content: (
+        <a
+          href="/working"
+          aria-label="What I'm working on rn"
+          data-testid="people-working-button"
+          className={orbitIconClass}
+        >
+          <span className="people-icon-picture bg-[radial-gradient(circle_at_50%_36%,rgba(177,132,255,0.42),rgba(24,76,128,0.68)_54%,rgba(8,14,28,0.86)_86%)]">
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 opacity-20 [background-image:linear-gradient(rgba(255,255,255,0.55)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.55)_1px,transparent_1px)] [background-size:12px_12px]"
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-4 -left-3 size-14 rounded-full bg-[#5cf4ff]/30 blur-xl"
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -right-3 -bottom-4 size-14 rounded-full bg-[#ff67dd]/30 blur-xl"
+            />
+            <svg
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              className="relative size-10 overflow-visible drop-shadow-[0_2px_6px_rgba(0,0,0,0.45)] md:size-14"
+            >
+              <defs>
+                <linearGradient
+                  id="mdey-working-grad"
+                  x1="4"
+                  y1="4"
+                  x2="20"
+                  y2="20"
+                  gradientUnits="userSpaceOnUse"
+                >
+                  <stop offset="0" stopColor="#5cf4ff" />
+                  <stop offset="0.5" stopColor="#b184ff" />
+                  <stop offset="1" stopColor="#ff67dd" />
+                </linearGradient>
+              </defs>
+              <g
+                fill="none"
+                stroke="url(#mdey-working-grad)"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M8.4 7.8 4.2 12l4.2 4.2" />
+                <path d="M15.6 7.8 19.8 12l-4.2 4.2" />
+                <path d="M13.4 5.2 10.6 18.8" stroke="#ffe76a" strokeWidth="1.7" />
+              </g>
+              <circle cx="19" cy="5.2" r="1.5" fill="#57ff9a" />
+              <path
+                d="m6 4.1.55 1.25 1.25.55-1.25.55L6 7.7l-.55-1.25L4.2 5.9l1.25-.55Z"
+                fill="#fff3c4"
+              />
+            </svg>
+          </span>
+        </a>
+      ),
+    },
+    {
+      key: "music",
+      hoverSound: true,
+      growth: musicOpen ? 0 : 0.3,
+      label: "Music Player",
+      anchor: ICON_ANCHORS.music,
+      className: `${chatOpen ? "people-orbit-mobile-hidden" : ""} ${
+        musicOpen ? "people-orbit-music-open" : ""
+      }`.trim(),
+      content: (
+        <PeopleMusicPlayer
+          ref={musicControlsRef}
+          open={musicOpen}
+          onOpenChange={handleMusicOpenChange}
+          onPlayingChange={setMusicPlaying}
+          onStatusChange={setMusicStatus}
+        />
+      ),
+    },
+  ];
+  // Nothing from the icon orbit is mounted while Mainak is still hanging in
+  // the air, falling, or while the camera settles after landing. Once he has
+  // landed and the view is framed, the icons flip in one by one.
+  const showDock = phase === "entered";
 
   return (
     <div
@@ -1294,7 +1856,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       data-entrance-phase={phase}
       style={{
         background:
-          "linear-gradient(180deg, #5a5f66 0%, #353940 45%, #17191d 100%)",
+          "linear-gradient(180deg, #263246 0%, #151e2f 45%, #070b14 100%)",
       }}
     >
       <div ref={wrapRef} className="absolute inset-0">
@@ -1315,7 +1877,12 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
                 ? phase === "suspended" && hoverPerson?.host
                   ? "cursor-pointer"
                   : "cursor-default"
-                : hoverPerson || hoverPlant !== null || hoverVending
+                : hoverPerson ||
+                    hoverPlant !== null ||
+                    hoverVending ||
+                    hoverChristmasTree ||
+                    hoverJukebox ||
+                    hoverDanceTile
                   ? "cursor-pointer"
                   : "cursor-grab active:cursor-grabbing"
           }`}
@@ -1345,131 +1912,61 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         </div>
       )}
 
-      {/* Minimal full-screen header: iOS-style home button on the left,
-          room controls and the neon music toggle on the right. */}
-      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-3 p-3 sm:p-5">
-        {onExit && (
-          <div className="pointer-events-auto">
-            <button
-              type="button"
-              onClick={onExit}
-              aria-label="Back to desktop"
-              title="Back to desktop"
-              data-testid="people-home-button"
-              className="group relative flex size-14 items-center justify-center rounded-full bg-transparent p-0 text-white transition duration-200 hover:scale-[1.06] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white/70 active:scale-95 sm:size-[4.5rem]"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                aria-hidden="true"
-                className="size-full overflow-visible drop-shadow-[0_4px_7px_rgba(0,0,0,0.34)]"
-              >
-                <defs>
-                  <linearGradient
-                    id="mdey-home-edge"
-                    x1="4"
-                    y1="4"
-                    x2="20"
-                    y2="21"
-                    gradientUnits="userSpaceOnUse"
-                  >
-                    <stop offset="0" stopColor="#ffffff" stopOpacity="0.9" />
-                    <stop offset="0.34" stopColor="#ffffff" stopOpacity="0.48" />
-                    <stop offset="0.68" stopColor="#c4e2ff" stopOpacity="0.3" />
-                    <stop offset="1" stopColor="#ffffff" stopOpacity="0.64" />
-                  </linearGradient>
-                  <filter
-                    id="mdey-home-glass-bloom"
-                    x="-30%"
-                    y="-30%"
-                    width="160%"
-                    height="160%"
-                    colorInterpolationFilters="sRGB"
-                  >
-                    <feGaussianBlur stdDeviation="0.16" result="blur" />
-                    <feMerge>
-                      <feMergeNode in="blur" />
-                      <feMergeNode in="SourceGraphic" />
-                    </feMerge>
-                  </filter>
-                </defs>
-
-                {/* Simple flush-roof house with a rounded door opening that
-                    meets the floor. Faint glass underlay, gradient rim and
-                    subtle specular highlights give the edges a glass look. */}
-                <g
-                  filter="url(#mdey-home-glass-bloom)"
-                  fill="none"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <g stroke="rgba(255,255,255,0.15)" strokeWidth="2.25">
-                    <path d="M4.5 11.1 12 4.8l7.5 6.3v7c0 .95-.77 1.7-1.7 1.7H6.2c-.94 0-1.7-.76-1.7-1.7v-7Z" />
-                    <path d="M9.9 19.8v-3.8c0-1.16.94-2.1 2.1-2.1s2.1.94 2.1 2.1v3.8" />
-                  </g>
-                  <g stroke="url(#mdey-home-edge)" strokeWidth="1.4">
-                    <path d="M4.5 11.1 12 4.8l7.5 6.3v7c0 .95-.77 1.7-1.7 1.7H6.2c-.94 0-1.7-.76-1.7-1.7v-7Z" />
-                    <path d="M9.9 19.8v-3.8c0-1.16.94-2.1 2.1-2.1s2.1.94 2.1 2.1v3.8" />
-                  </g>
-                  <path
-                    d="M5.55 10.8 12 5.45l2.6 2.2"
-                    stroke="rgba(255,255,255,0.82)"
-                    strokeWidth="0.52"
-                  />
-                  <path
-                    d="M5.7 12.1v5.6"
-                    stroke="rgba(255,255,255,0.56)"
-                    strokeWidth="0.46"
-                  />
-                  <path
-                    d="M18.3 12.5v4.8"
-                    stroke="rgba(255,255,255,0.32)"
-                    strokeWidth="0.42"
-                  />
-                  <path
-                    d="M10.6 19v-3"
-                    stroke="rgba(255,255,255,0.4)"
-                    strokeWidth="0.4"
-                  />
-                </g>
-              </svg>
-            </button>
-          </div>
-        )}
+      {/* Top-right utility controls: Exit + music equalizer toggle. */}
+      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-end p-3 sm:p-5">
         <div className="pointer-events-auto flex items-center gap-2">
-          {rosterLoaded && (
-            <button
-              type="button"
-              onClick={handleCreateClick}
-              disabled={createDisabled}
-              title={createTitle}
-              className="flex shrink-0 items-center gap-2 rounded-full border border-white/20 bg-white/90 px-3.5 py-2 text-xs font-semibold whitespace-nowrap text-[#0b0f16] transition hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/10 disabled:text-white/40 disabled:backdrop-blur-md"
-            >
-              {createLabel}
-            </button>
-          )}
           {onExit && (
             <button
               type="button"
               onClick={onExit}
-              className="hidden items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3.5 py-2 text-xs text-white/80 backdrop-blur-md transition hover:border-white/30 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60 sm:flex"
+              onPointerEnter={(event) => {
+                if (event.pointerType !== "touch") chime.playHover();
+              }}
+              aria-label="Exit space"
+              data-testid="people-exit-button"
+              className={PEOPLE_DOCK_TILE}
             >
-              Exit space
-              <kbd className="rounded border border-white/15 bg-black/30 px-1.5 py-0.5 font-sans text-[10px] text-white/50">
-                Esc
-              </kbd>
+              <svg
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="size-5 text-white/90 drop-shadow-[0_2px_5px_rgba(0,0,0,0.34)] sm:size-6"
+              >
+                <path d="M10.5 4.5H6.2A1.7 1.7 0 0 0 4.5 6.2v11.6a1.7 1.7 0 0 0 1.7 1.7h4.3" />
+                <path d="M9.8 12h10.2" />
+                <path d="m16.6 8.6 3.4 3.4-3.4 3.4" />
+              </svg>
             </button>
           )}
-          <PeopleMusicToggle
-            playing={musicPlaying}
-            ready={musicStatus === "ready"}
-            onToggle={() => musicControlsRef.current?.togglePlayback()}
-          />
+          <span
+            className="inline-flex"
+            onPointerEnter={(event) => {
+              if (event.pointerType !== "touch") chime.playHover();
+            }}
+          >
+            <PeopleMusicToggle
+              playing={musicPlaying}
+              ready={musicStatus === "ready"}
+              onToggle={() => musicControlsRef.current?.togglePlayback()}
+            />
+          </span>
         </div>
       </header>
 
+      {showDock && (
+        <PeopleDock
+          items={orbitItems}
+          getWorld={() => worldRef.current}
+        />
+      )}
+
       {/* Click-to-drop prompt for the opening close-up */}
       {phase === "suspended" && !failed && (
-        <div className="pointer-events-none absolute inset-x-0 top-16 z-30 flex justify-center px-4 lg:top-auto lg:bottom-10">
+        <div className="pointer-events-none absolute inset-x-0 top-16 z-30 flex justify-center px-4 lg:top-24">
           <button
             type="button"
             onClick={() => requestFallRef.current()}
@@ -1490,12 +1987,6 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
           {hoverPerson.name}
         </div>
       )}
-
-      <PeopleMusicPlayer
-        ref={musicControlsRef}
-        onPlayingChange={setMusicPlaying}
-        onStatusChange={setMusicStatus}
-      />
 
       <PeopleChat
         open={chatOpen}

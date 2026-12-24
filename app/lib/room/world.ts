@@ -5,15 +5,20 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { Reflector } from "three/examples/jsm/objects/Reflector.js";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {
   buildCharacter,
   SHARED_GEOMETRIES,
+  SHARED_MATERIALS,
   type CharacterRig,
 } from "./character";
 import type { Look } from "./look";
 import {
+  CHRISTMAS_TREE,
   COFFEE_MACHINE,
+  DISCO_FLOOR,
   FLOOR_RADIUS,
+  JUKEBOX_TABLE,
   PLANT_ROW,
   PLANT_ROW_POTS,
   VENDING_MACHINE,
@@ -50,28 +55,28 @@ export interface WorldPalette {
 }
 
 export const LIGHT_PALETTE: WorldPalette = {
-  backdropTop: "#5a5f66",
-  backdropMid: "#353940",
-  backdropBottom: "#17191d",
-  fog: "#353940",
+  backdropTop: "#263246",
+  backdropMid: "#151e2f",
+  backdropBottom: "#070b14",
+  fog: "#141c2b",
   fogNear: 55,
   fogFar: 130,
-  floorBase: "#3a3e45",
-  mirror: "#ffffff",
-  reflectivity: 0.46,
-  gridColor: "#14171b",
-  gridOpacity: 0.5,
+  floorBase: "#1b2536",
+  mirror: "#dbe6f7",
+  reflectivity: 0.48,
+  gridColor: "#0a101c",
+  gridOpacity: 0.52,
   gridStart: 14,
   gridEnd: 30,
   fadeStart: 30,
   fadeEnd: 80,
-  hemiSky: "#ffffff",
-  hemiGround: "#4a4a4a",
-  hemiIntensity: 1.15,
-  sun: "#ffffff",
-  sunIntensity: 2.2,
-  fill: "#ffffff",
-  fillIntensity: 0.3,
+  hemiSky: "#d9e6ff",
+  hemiGround: "#2a3242",
+  hemiIntensity: 1.12,
+  sun: "#e8f0ff",
+  sunIntensity: 2.05,
+  fill: "#cfdcff",
+  fillIntensity: 0.32,
   accent: "#ffffff",
 };
 
@@ -85,6 +90,10 @@ export interface World {
   plantPickTargets: THREE.Object3D[];
   /** Invisible hit box around the vending machine, for click picking. */
   vendingPickTargets: THREE.Object3D[];
+  /** Invisible hit box around the Christmas tree, for click picking. */
+  christmasTreePickTargets: THREE.Object3D[];
+  /** Invisible hit boxes around the jukebox table, for click picking. */
+  jukeboxPickTargets: THREE.Object3D[];
   width: number;
   height: number;
   /**
@@ -105,6 +114,14 @@ export interface World {
   dispenseCan(): { id: number; floorX: number; floorY: number };
   /** Remove a dispensed can (picked up by a chibi or cleaned up). */
   collectCan(id: number): void;
+  /** Light up the translucent 4 x 4 RGB disco floor centered at (x, y). */
+  showDanceTile(x: number, y: number, hype: boolean): void;
+  /** Hide the currently lit RGB disco floor. */
+  hideDanceTile(): void;
+  /** Lower the mirror ball over the fixed disco floor, or raise it back up. */
+  setDiscoBallLowered(lowered: boolean): void;
+  /** Show/hide the Christmas tree's festive bulbs, star and glow. */
+  setChristmasLights(on: boolean): void;
   /** Advance small world props such as falling soda cans. */
   update(dt: number): void;
   render(): void;
@@ -143,14 +160,19 @@ function disposeObjectGroup(group: THREE.Group) {
   });
 }
 
-/** Dispose a character rig's own materials and non-shared geometries. */
+/** Dispose a character rig's own geometries; shared materials stay alive. */
 function disposeRigGroup(group: THREE.Group) {
   group.traverse((object) => {
     if (!(object instanceof THREE.Mesh)) return;
     if (!SHARED_GEOMETRIES.has(object.geometry)) object.geometry.dispose();
     const material = object.material;
-    if (Array.isArray(material)) material.forEach((item) => item.dispose());
-    else material.dispose();
+    if (Array.isArray(material)) {
+      material.forEach((item) => {
+        if (!SHARED_MATERIALS.has(item)) item.dispose();
+      });
+    } else if (!SHARED_MATERIALS.has(material)) {
+      material.dispose();
+    }
   });
 }
 
@@ -540,7 +562,7 @@ function buildCoffeeMachine(): THREE.Group {
   stackCup(0.42, 2.31, -0.1);
   stackCup(0.68, 2.17, -0.16);
 
-  return group;
+  return mergePropGroup(group);
 }
 
 function propMaterial(
@@ -571,6 +593,157 @@ function addPropPart(
   mesh.receiveShadow = true;
   group.add(mesh);
   return mesh;
+}
+
+// Shared, vertex-coloured prop materials. Static room props bake their colours
+// into merged geometry and draw through these few materials, so the mirror
+// pass does not re-look-up a shader program for ~100 different materials.
+const PROP_MATTE = new THREE.MeshStandardMaterial({
+  color: 0xffffff,
+  vertexColors: true,
+  roughness: 0.58,
+  metalness: 0.1,
+});
+const PROP_METAL = new THREE.MeshStandardMaterial({
+  color: 0xffffff,
+  vertexColors: true,
+  roughness: 0.26,
+  metalness: 0.88,
+});
+const PROP_GLASS = new THREE.MeshStandardMaterial({
+  color: 0xffffff,
+  vertexColors: true,
+  roughness: 0.12,
+  metalness: 0.05,
+  transparent: true,
+  opacity: 0.3,
+  depthWrite: false,
+});
+const PROP_GLOW = new Map<string, THREE.MeshStandardMaterial>();
+for (const material of [PROP_MATTE, PROP_METAL, PROP_GLASS]) {
+  SHARED_MATERIALS.add(material);
+}
+
+function propGlowMaterial(emissive: THREE.Color, intensity: number) {
+  const key = `${emissive.getHexString()}|${intensity.toFixed(2)}`;
+  let material = PROP_GLOW.get(key);
+  if (!material) {
+    material = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.35,
+      metalness: 0.1,
+      emissive: emissive.clone(),
+      emissiveIntensity: intensity,
+    });
+    PROP_GLOW.set(key, material);
+    SHARED_MATERIALS.add(material);
+  }
+  return material;
+}
+
+interface PropPart {
+  geometry: THREE.BufferGeometry;
+  color: THREE.Color;
+  material: THREE.MeshStandardMaterial;
+}
+
+/**
+ * Design-then-merge convention for static room props:
+ * build the prop from separate readable primitives while iterating on its
+ * look; once settled, fold its static meshes into a few merged,
+ * vertex-coloured meshes (matte, metal, glass and per-colour glow) through the
+ * shared module-level materials. This keeps the mirror pass cheap (Three.js
+ * caches shader programs per material and re-looks them up on each pass).
+ *
+ * Call this at the end of a builder, after hit boxes are added. Meshes flagged
+ * `userData.keep` (animated/toggled parts such as tree bulbs or the star) are
+ * left untouched, as are invisible MeshBasic pick boxes (opacity 0), non-standard
+ * materials and anything already outside this group. Shared materials are
+ * registered in SHARED_MATERIALS so disposal skips them; the original prop
+ * geometry and materials are freed after baking. For characters, the
+ * equivalent is ShapeSet in character.ts (per animated group). See AGENTS.md.
+ */
+function mergePropGroup(root: THREE.Group): THREE.Group {
+  root.updateMatrixWorld(true);
+  const rootInverse = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const relative = new THREE.Matrix4();
+  const buckets = new Map<string, PropPart[]>();
+  const removed: THREE.Mesh[] = [];
+
+  root.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    let ancestor: THREE.Object3D | null = object;
+    while (ancestor && ancestor !== root.parent) {
+      if (ancestor.userData?.keep) return;
+      ancestor = ancestor.parent;
+    }
+    const source = object.material;
+    if (
+      Array.isArray(source) ||
+      !(source instanceof THREE.MeshStandardMaterial) ||
+      source.visible === false ||
+      source.opacity === 0
+    ) {
+      return;
+    }
+    relative.multiplyMatrices(rootInverse, object.matrixWorld);
+    const geometry = object.geometry.index
+      ? object.geometry.toNonIndexed()
+      : object.geometry.clone();
+    geometry.applyMatrix4(relative);
+    const count = geometry.getAttribute("position").count;
+    const colors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i += 1) {
+      colors[i * 3] = source.color.r;
+      colors[i * 3 + 1] = source.color.g;
+      colors[i * 3 + 2] = source.color.b;
+    }
+    geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+
+    const emissiveOn =
+      source.emissive.getHex() !== 0 && source.emissiveIntensity > 0.3;
+    const key = source.transparent && source.opacity < 0.999
+      ? "glass"
+      : emissiveOn
+        ? `glow:${source.emissive.getHexString()}:${source.emissiveIntensity.toFixed(2)}`
+        : source.metalness >= 0.5
+          ? "metal"
+          : "matte";
+    const bucket = buckets.get(key);
+    const part: PropPart = { geometry, color: source.color, material: source };
+    if (bucket) bucket.push(part);
+    else buckets.set(key, [part]);
+    removed.push(object as THREE.Mesh);
+  });
+
+  for (const [key, parts] of buckets) {
+    const merged = mergeGeometries(
+      parts.map((part) => part.geometry),
+      false,
+    );
+    for (const part of parts) part.geometry.dispose();
+    if (!merged) continue;
+    const source = parts[0].material;
+    let material: THREE.Material;
+    if (key === "glass") material = PROP_GLASS;
+    else if (key === "metal") material = PROP_METAL;
+    else if (key.startsWith("glow:")) {
+      material = propGlowMaterial(source.emissive, source.emissiveIntensity);
+    } else material = PROP_MATTE;
+    const mesh = new THREE.Mesh(merged, material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    if (key === "glass") mesh.renderOrder = 2;
+    root.add(mesh);
+  }
+
+  for (const mesh of removed) {
+    mesh.removeFromParent();
+    mesh.geometry.dispose();
+    (mesh.material as THREE.Material).dispose();
+  }
+  return root;
 }
 
 /**
@@ -790,7 +963,7 @@ function buildVendingMachine(): THREE.Group {
     );
   }
 
-  return group;
+  return mergePropGroup(group);
 }
 
 /** Chunky soda can that pops out of the vending machine and bounces to rest. */
@@ -827,6 +1000,360 @@ function buildDrinkCan(): THREE.Group {
     }
   });
   return group;
+}
+
+interface ChristmasTree {
+  group: THREE.Group;
+  bulbs: { material: THREE.MeshStandardMaterial; color: THREE.Color }[];
+  star: THREE.MeshStandardMaterial;
+  light: THREE.PointLight;
+  hit: THREE.Mesh;
+}
+
+/** Festive low-poly Christmas tree with unlit bulbs that can be switched on. */
+function buildChristmasTree(): ChristmasTree {
+  const group = new THREE.Group();
+
+  // Red planter, gold rim and trunk.
+  addPropPart(
+    group,
+    new THREE.CylinderGeometry(0.46, 0.35, 0.36, 16),
+    propMaterial("#a53838", { roughness: 0.56, metalness: 0.08 }),
+    0,
+    0.18,
+    0,
+  );
+  addPropPart(
+    group,
+    new THREE.CylinderGeometry(0.49, 0.47, 0.065, 16),
+    propMaterial("#d9b45c", { roughness: 0.38, metalness: 0.42 }),
+    0,
+    0.365,
+    0,
+  );
+  addPropPart(
+    group,
+    new THREE.CylinderGeometry(0.13, 0.19, 0.55, 10),
+    propMaterial("#6a472f", { roughness: 0.86 }),
+    0,
+    0.43,
+    0,
+  );
+
+  const tiers = [
+    { yBase: 0.5, h: 1.42, r: 1.25 },
+    { yBase: 1.26, h: 1.34, r: 1.02 },
+    { yBase: 1.96, h: 1.24, r: 0.79 },
+    { yBase: 2.6, h: 1.14, r: 0.56 },
+  ];
+  const tierColors = ["#1f6b4a", "#247a55", "#2c8960", "#34966b"];
+  tiers.forEach((tier, index) => {
+    const cone = addPropPart(
+      group,
+      new THREE.ConeGeometry(tier.r, tier.h, 12),
+      propMaterial(tierColors[index], { roughness: 0.82, metalness: 0.02 }),
+      0,
+      tier.yBase + tier.h / 2,
+      0,
+    );
+    cone.rotation.y = index * 0.42;
+  });
+
+  // String-light bulbs wrapped around each tier in staggered rings.
+  const bulbColors = [
+    "#ff4d6d",
+    "#ffd166",
+    "#5dff8a",
+    "#4db8ff",
+    "#ff6ee7",
+    "#fff3d6",
+  ];
+  const bulbMaterials = bulbColors.map(
+    (color) =>
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color(color).multiplyScalar(0.42),
+        emissive: color,
+        emissiveIntensity: 0.03,
+        roughness: 0.36,
+        metalness: 0.1,
+        toneMapped: false,
+      }),
+  );
+  const bulbGeometry = new THREE.SphereGeometry(0.075, 10, 8);
+  const rings = [
+    { tier: 0, f: 0.28, count: 7, phase: 0.2 },
+    { tier: 0, f: 0.62, count: 6, phase: 0.9 },
+    { tier: 1, f: 0.3, count: 6, phase: 0.5 },
+    { tier: 1, f: 0.66, count: 5, phase: 1.25 },
+    { tier: 2, f: 0.32, count: 5, phase: 0.15 },
+    { tier: 2, f: 0.68, count: 4, phase: 1.05 },
+    { tier: 3, f: 0.34, count: 4, phase: 0.75 },
+    { tier: 3, f: 0.72, count: 3, phase: 0.2 },
+  ];
+  let bulbIndex = 0;
+  for (const ring of rings) {
+    const tier = tiers[ring.tier];
+    const y = tier.yBase + ring.f * tier.h;
+    const radius = tier.r * (1 - ring.f) + 0.045;
+    for (let k = 0; k < ring.count; k += 1) {
+      const angle = ring.phase + (k / ring.count) * Math.PI * 2;
+      const material = bulbMaterials[bulbIndex % bulbMaterials.length];
+      const bulb = new THREE.Mesh(bulbGeometry, material);
+      bulb.position.set(
+        Math.cos(angle) * radius,
+        y - 0.015,
+        Math.sin(angle) * radius,
+      );
+      bulb.scale.setScalar(0.9 + (bulbIndex % 4) * 0.055);
+      bulb.userData.keep = true;
+      group.add(bulb);
+      bulbIndex += 1;
+    }
+  }
+
+  // Gold star topper.
+  const starShape = new THREE.Shape();
+  for (let i = 0; i < 10; i += 1) {
+    const radius = i % 2 === 0 ? 0.31 : 0.135;
+    const angle = Math.PI / 2 + (i * Math.PI) / 5;
+    const x = Math.cos(angle) * radius;
+    const y = Math.sin(angle) * radius;
+    if (i === 0) starShape.moveTo(x, y);
+    else starShape.lineTo(x, y);
+  }
+  starShape.closePath();
+  const starGeometry = new THREE.ExtrudeGeometry(starShape, {
+    depth: 0.1,
+    bevelEnabled: false,
+  });
+  starGeometry.center();
+  const starMaterial = new THREE.MeshStandardMaterial({
+    color: "#b99745",
+    emissive: "#ffb703",
+    emissiveIntensity: 0.25,
+    roughness: 0.28,
+    metalness: 0.5,
+  });
+  const starMesh = addPropPart(group, starGeometry, starMaterial, 0, 3.98, 0);
+  starMesh.castShadow = true;
+  starMesh.userData.keep = true;
+
+  // Warm glow that only shines when the bulbs are on.
+  const light = new THREE.PointLight("#ffd58a", 0, 7, 2);
+  light.position.set(0, 2.1, 1.0);
+  group.add(light);
+
+  // Invisible hit box covering the tree so it is easy to click.
+  const hit = new THREE.Mesh(
+    new THREE.BoxGeometry(2.75, 4.35, 2.75),
+    new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      colorWrite: false,
+    }),
+  );
+  hit.position.set(0, 2.08, 0);
+  hit.userData.christmasTree = true;
+  group.add(hit);
+  mergePropGroup(group);
+
+  return {
+    group,
+    bulbs: bulbMaterials.map((material, index) => ({
+      material,
+      color: new THREE.Color(bulbColors[index]),
+    })),
+    star: starMaterial,
+    light,
+    hit,
+  };
+}
+
+/** Circular diner table with a retro black boombox sitting on top. */
+function buildJukeboxTable(): { group: THREE.Group; hit: THREE.Mesh } {
+  const group = new THREE.Group();
+  const chrome = propMaterial("#d5dbe1", { roughness: 0.22, metalness: 0.9 });
+  const steel = propMaterial("#9ba5ae", { roughness: 0.34, metalness: 0.8 });
+  const dark = propMaterial("#23252c", { roughness: 0.5, metalness: 0.25 });
+  const cream = propMaterial("#e8d9c5", { roughness: 0.62, metalness: 0.06 });
+  const dinerRed = propMaterial("#a53838", { roughness: 0.55, metalness: 0.12 });
+  const charcoal = propMaterial("#1c1f25", { roughness: 0.46, metalness: 0.34 });
+  const charcoalDark = propMaterial("#101216", { roughness: 0.58, metalness: 0.22 });
+  const charcoalLight = propMaterial("#2e333c", { roughness: 0.44, metalness: 0.32 });
+  const trimRed = propMaterial("#45252b", { roughness: 0.5, metalness: 0.18 });
+  const glassDark = propMaterial("#090b10", { roughness: 0.16, metalness: 0.5 });
+  const coneCream = propMaterial("#d9d1bd", { roughness: 0.72, metalness: 0.02 });
+  const coneLine = propMaterial("#b5ab94", { roughness: 0.7, metalness: 0.02 });
+  const gold = propMaterial("#e3b85a", { roughness: 0.3, metalness: 0.55 });
+  const labelCream = propMaterial("#f2ead8", { roughness: 0.62, metalness: 0.02 });
+  const ledGreen = propMaterial("#52ff8a", {
+    roughness: 0.3,
+    metalness: 0.08,
+    emissive: "#35ff86",
+    emissiveIntensity: 1.25,
+    toneMapped: false,
+  });
+  const ledAmber = propMaterial("#ffd166", {
+    roughness: 0.3,
+    metalness: 0.08,
+    emissive: "#ffb703",
+    emissiveIntensity: 1.15,
+    toneMapped: false,
+  });
+  const ledRed = propMaterial("#ff5a5f", {
+    roughness: 0.3,
+    metalness: 0.08,
+    emissive: "#ff3242",
+    emissiveIntensity: 1.2,
+    toneMapped: false,
+  });
+
+  const part = (
+    parent: THREE.Group,
+    geometry: THREE.BufferGeometry,
+    material: THREE.Material,
+    x: number,
+    y: number,
+    z: number,
+    rotation?: [number, number, number],
+  ) => addPropPart(parent, geometry, material, x, y, z, rotation);
+
+  // Floor pedestal and round diner table.
+  part(group, new THREE.CylinderGeometry(0.58, 0.66, 0.09, 24), chrome, 0, 0.045, 0);
+  part(group, new THREE.CylinderGeometry(0.09, 0.14, 0.86, 16), steel, 0, 0.52, 0);
+  part(group, new THREE.CylinderGeometry(0.36, 0.5, 0.06, 20), dark, 0, 0.955, 0);
+  part(group, new THREE.CylinderGeometry(1.03, 1.03, 0.11, 28), cream, 0, 1.02, 0);
+  part(
+    group,
+    new THREE.TorusGeometry(1.03, 0.045, 8, 36),
+    chrome,
+    0,
+    1.02,
+    0,
+    [Math.PI / 2, 0, 0],
+  );
+  part(group, new THREE.CylinderGeometry(0.74, 0.74, 0.012, 28), dinerRed, 0, 1.081, 0);
+
+  // Tabletop 80s boombox.
+  const boom = new THREE.Group();
+  boom.position.y = 1.082;
+  group.add(boom);
+
+  // Four small feet under the cabinet.
+  for (const x of [-0.68, 0.68]) {
+    for (const z of [-0.15, 0.15]) {
+      part(boom, new THREE.BoxGeometry(0.16, 0.05, 0.12), charcoalDark, x, 0.025, z);
+    }
+  }
+
+  // Long charcoal cabinet, raised top plate and dark cherry side trim.
+  part(boom, new THREE.BoxGeometry(1.7, 0.74, 0.46), charcoal, 0, 0.46, 0);
+  part(boom, new THREE.BoxGeometry(1.72, 0.035, 0.48), charcoalLight, 0, 0.848, 0);
+  part(boom, new THREE.BoxGeometry(0.03, 0.7, 0.42), trimRed, -0.86, 0.46, 0);
+  part(boom, new THREE.BoxGeometry(0.03, 0.7, 0.42), trimRed, 0.86, 0.46, 0);
+  part(boom, new THREE.BoxGeometry(1.6, 0.64, 0.025), charcoalDark, 0, 0.46, 0.238);
+  part(boom, new THREE.BoxGeometry(1.61, 0.022, 0.032), chrome, 0, 0.505, 0.252);
+
+  // Four round cream-cone woofers with colored dust caps.
+  const capColors = ["#bfd94a", "#e5485a", "#34c6b2", "#4ec56b"];
+  [-0.6, -0.2, 0.2, 0.6].forEach((x, index) => {
+    const cap = propMaterial(capColors[index], {
+      roughness: 0.5,
+      metalness: 0.08,
+    });
+    part(boom, new THREE.CircleGeometry(0.174, 28), charcoalDark, x, 0.29, 0.253);
+    part(boom, new THREE.CircleGeometry(0.148, 28), coneCream, x, 0.29, 0.256);
+    part(
+      boom,
+      new THREE.TorusGeometry(0.108, 0.008, 6, 24),
+      coneLine,
+      x,
+      0.29,
+      0.259,
+    );
+    part(boom, new THREE.CircleGeometry(0.058, 20), cap, x, 0.29, 0.261);
+    part(
+      boom,
+      new THREE.TorusGeometry(0.178, 0.012, 8, 28),
+      chrome,
+      x,
+      0.29,
+      0.258,
+    );
+  });
+
+  // Left upper cassette bay: chrome frame + two glass decks.
+  part(boom, new THREE.BoxGeometry(0.66, 0.27, 0.018), chrome, -0.47, 0.635, 0.248);
+  part(boom, new THREE.BoxGeometry(0.62, 0.23, 0.014), glassDark, -0.47, 0.635, 0.258);
+  for (const deckX of [-0.63, -0.31]) {
+    part(boom, new THREE.BoxGeometry(0.285, 0.18, 0.016), chrome, deckX, 0.66, 0.267);
+    part(boom, new THREE.BoxGeometry(0.25, 0.145, 0.012), glassDark, deckX, 0.66, 0.276);
+    for (const spool of [-0.062, 0.062]) {
+      part(boom, new THREE.CircleGeometry(0.032, 18), labelCream, deckX + spool, 0.67, 0.283);
+      part(boom, new THREE.CircleGeometry(0.012, 12), charcoalDark, deckX + spool, 0.67, 0.286);
+    }
+    part(boom, new THREE.BoxGeometry(0.15, 0.018, 0.012), gold, deckX, 0.585, 0.283);
+    for (const btn of [-0.055, 0, 0.055]) {
+      part(boom, new THREE.BoxGeometry(0.036, 0.02, 0.012), btn === 0 ? ledAmber : chrome, deckX + btn, 0.535, 0.276);
+    }
+  }
+
+  // Right upper tuner / equalizer panel.
+  part(boom, new THREE.BoxGeometry(0.88, 0.27, 0.018), chrome, 0.35, 0.635, 0.248);
+  part(boom, new THREE.BoxGeometry(0.84, 0.23, 0.014), charcoalDark, 0.35, 0.635, 0.258);
+
+  // Tuning scale strip with needle and tick marks.
+  part(boom, new THREE.BoxGeometry(0.55, 0.062, 0.012), labelCream, 0.18, 0.71, 0.267);
+  for (let i = 0; i < 7; i += 1) {
+    part(boom, new THREE.BoxGeometry(0.008, 0.045, 0.012), dark, -0.04 + i * 0.072, 0.71, 0.274);
+  }
+  part(boom, new THREE.BoxGeometry(0.018, 0.072, 0.012), ledRed, 0.15, 0.71, 0.278);
+
+  // Eight mini LED VU columns.
+  for (let i = 0; i < 8; i += 1) {
+    const x = -0.02 + i * 0.066;
+    part(boom, new THREE.BoxGeometry(0.05, 0.11, 0.012), charcoal, x, 0.595, 0.267);
+    part(boom, new THREE.BoxGeometry(0.034, 0.034, 0.012), ledGreen, x, 0.563, 0.275);
+    part(boom, new THREE.BoxGeometry(0.034, 0.028, 0.012), ledAmber, x, 0.598, 0.275);
+    if (i % 3 !== 1) {
+      part(boom, new THREE.BoxGeometry(0.034, 0.022, 0.012), ledRed, x, 0.628, 0.275);
+    }
+  }
+
+  // Two round knobs on the right side of the tuner panel.
+  part(boom, new THREE.CircleGeometry(0.056, 22), labelCream, 0.66, 0.66, 0.27);
+  part(boom, new THREE.CircleGeometry(0.024, 16), chrome, 0.66, 0.66, 0.273);
+  part(boom, new THREE.CircleGeometry(0.032, 18), ledAmber, 0.66, 0.565, 0.271);
+  part(boom, new THREE.CircleGeometry(0.013, 12), charcoalDark, 0.66, 0.565, 0.273);
+
+  // Top carry handle, antenna and a couple of top controls.
+  part(boom, new THREE.BoxGeometry(0.09, 0.085, 0.09), charcoalDark, -0.34, 0.9, -0.04);
+  part(boom, new THREE.BoxGeometry(0.09, 0.085, 0.09), charcoalDark, 0.54, 0.9, -0.04);
+  part(boom, new THREE.BoxGeometry(1.02, 0.06, 0.11), charcoal, 0.1, 0.965, -0.04);
+  for (const bx of [-0.62, -0.5, -0.38]) {
+    part(boom, new THREE.BoxGeometry(0.085, 0.025, 0.07), bx === -0.5 ? ledAmber : gold, bx, 0.885, 0.07);
+  }
+  part(boom, new THREE.CylinderGeometry(0.034, 0.04, 0.055, 10), charcoalDark, 0.68, 0.89, -0.12);
+  part(boom, new THREE.CylinderGeometry(0.009, 0.012, 1.06, 8), steel, 0.68, 1.445, -0.12);
+  part(boom, new THREE.SphereGeometry(0.022, 8, 8), chrome, 0.68, 1.975, -0.12);
+
+  // Invisible hit box over the whole table + boombox.
+  const hit = new THREE.Mesh(
+    new THREE.BoxGeometry(2.3, 3.1, 2.3),
+    new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      colorWrite: false,
+    }),
+  );
+  hit.position.set(0, 1.5, 0);
+  hit.userData.jukebox = true;
+  group.add(hit);
+
+  mergePropGroup(group);
+  return { group, hit };
 }
 
 /** One potted plant in the back row (its plant group is positioned by caller). */
@@ -1053,6 +1580,7 @@ function buildPlantRow(): {
     row.add(plant);
     targets.push(hit);
   });
+  mergePropGroup(row);
   return { group: row, targets };
 }
 
@@ -1080,7 +1608,7 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   );
 
   // Pulled far back so the whole crowd fits comfortably in the frame.
-  const BASE_DISTANCE = 33.5;
+  const BASE_DISTANCE = 47.5;
   const MAX_DISTANCE = 90;
   const BASE_TARGET = new THREE.Vector3(0, 0.9, 0);
   const BASE_OFFSET_DIR = new THREE.Vector3(
@@ -1160,6 +1688,109 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   mirrorMaterial.transparent = true;
   scene.add(mirror);
 
+  // Render the reflection as a top-level pass instead of Reflector's nested
+  // onBeforeRender render. A nested render gets its own Three render state
+  // with a different lights-state version, which makes every lit material
+  // miss the program cache on every main/mirror pass (~200 shader lookups a
+  // frame). Top-level passes share one render state, so the cache stays warm.
+  mirror.onBeforeRender = () => {};
+  const mirrorCamera = new THREE.PerspectiveCamera();
+  const mirrorWorldPosition = new THREE.Vector3();
+  const cameraWorldPosition = new THREE.Vector3();
+  const mirrorRotation = new THREE.Matrix4();
+  const mirrorNormal = new THREE.Vector3();
+  const mirrorLookAt = new THREE.Vector3();
+  const mirrorView = new THREE.Vector3();
+  const mirrorTarget = new THREE.Vector3();
+  const mirrorPlane = new THREE.Plane();
+  const mirrorClipPlane = new THREE.Vector4();
+  const mirrorQ = new THREE.Vector4();
+  const mirrorTextureMatrix = mirrorMaterial.uniforms
+    .textureMatrix.value as THREE.Matrix4;
+  const MIRROR_CLIP_BIAS = 0.003;
+
+  const renderReflection = () => {
+    mirrorWorldPosition.setFromMatrixPosition(mirror.matrixWorld);
+    cameraWorldPosition.setFromMatrixPosition(camera.matrixWorld);
+    mirrorRotation.extractRotation(mirror.matrixWorld);
+    // Reflector's plane normal is +Z in its local (unrotated) orientation.
+    mirrorNormal.set(0, 0, 1).applyMatrix4(mirrorRotation);
+    mirrorView.subVectors(mirrorWorldPosition, cameraWorldPosition);
+    if (mirrorView.dot(mirrorNormal) > 0) return;
+
+    mirrorView.reflect(mirrorNormal).negate();
+    mirrorView.add(mirrorWorldPosition);
+    mirrorRotation.extractRotation(camera.matrixWorld);
+    mirrorLookAt.set(0, 0, -1).applyMatrix4(mirrorRotation);
+    mirrorLookAt.add(cameraWorldPosition);
+    mirrorTarget.subVectors(mirrorWorldPosition, mirrorLookAt);
+    mirrorTarget.reflect(mirrorNormal).negate();
+    mirrorTarget.add(mirrorWorldPosition);
+
+    mirrorCamera.near = camera.near;
+    mirrorCamera.far = camera.far;
+    mirrorCamera.fov = camera.fov;
+    mirrorCamera.aspect = camera.aspect;
+    mirrorCamera.position.copy(mirrorView);
+    mirrorCamera.up.set(0, 1, 0);
+    mirrorCamera.up.applyMatrix4(mirrorRotation);
+    mirrorCamera.up.reflect(mirrorNormal);
+    mirrorCamera.lookAt(mirrorTarget);
+    mirrorCamera.updateMatrixWorld();
+    mirrorCamera.projectionMatrix.copy(camera.projectionMatrix);
+    mirrorCamera.projectionMatrix.elements[8] *= -1;
+    mirrorCamera.projectionMatrix.elements[12] *= -1;
+
+    mirrorTextureMatrix.set(
+      0.5, 0.0, 0.0, 0.5,
+      0.0, 0.5, 0.0, 0.5,
+      0.0, 0.0, 0.5, 0.5,
+      0.0, 0.0, 0.0, 1.0,
+    );
+    mirrorTextureMatrix.multiply(mirrorCamera.projectionMatrix);
+    mirrorTextureMatrix.multiply(mirrorCamera.matrixWorldInverse);
+    mirrorTextureMatrix.multiply(mirror.matrixWorld);
+
+    // Oblique near plane clips geometry below the floor from the reflection.
+    mirrorPlane.setFromNormalAndCoplanarPoint(
+      mirrorNormal,
+      mirrorWorldPosition,
+    );
+    mirrorPlane.applyMatrix4(mirrorCamera.matrixWorldInverse);
+    mirrorClipPlane.set(
+      mirrorPlane.normal.x,
+      mirrorPlane.normal.y,
+      mirrorPlane.normal.z,
+      mirrorPlane.constant,
+    );
+    const projection = mirrorCamera.projectionMatrix;
+    mirrorQ.x =
+      (Math.sign(mirrorClipPlane.x) + projection.elements[8]) /
+      projection.elements[0];
+    mirrorQ.y =
+      (Math.sign(mirrorClipPlane.y) + projection.elements[9]) /
+      projection.elements[5];
+    mirrorQ.z = -1.0;
+    mirrorQ.w = (1.0 + projection.elements[10]) / projection.elements[14];
+    mirrorClipPlane.multiplyScalar(2.0 / mirrorClipPlane.dot(mirrorQ));
+    projection.elements[2] = mirrorClipPlane.x;
+    projection.elements[6] = mirrorClipPlane.y;
+    projection.elements[10] = mirrorClipPlane.z + 1.0 - MIRROR_CLIP_BIAS;
+    projection.elements[14] = mirrorClipPlane.w;
+
+    const currentTarget = renderer.getRenderTarget();
+    const shadowAutoUpdate = renderer.shadowMap.autoUpdate;
+    mirror.visible = false;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.setRenderTarget(mirror.getRenderTarget());
+    renderer.state.buffers.depth.setMask(true);
+    if (renderer.autoClear === false) renderer.clear();
+    renderer.render(scene, mirrorCamera);
+    renderer.shadowMap.autoUpdate = shadowAutoUpdate;
+    renderer.setRenderTarget(currentTarget);
+    mirror.visible = true;
+  };
+
   // Soft highlight under the character the pointer is over.
   const hoverMaterial = new THREE.MeshBasicMaterial({
     color: LIGHT_PALETTE.accent,
@@ -1177,6 +1808,283 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   hoverDisc.renderOrder = 3;
   hoverDisc.visible = false;
   scene.add(hoverDisc);
+
+  // Saturated retro mosaic disco floor: a 4 x 4 block of 1m tiles with
+  // dark purple seams and bright neon tiles that snap through a palette.
+  const danceTileMaterial = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uHype: { value: 0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uHype;
+      varying vec2 vUv;
+
+      vec3 neonPalette(float i) {
+        float n = mod(i, 8.0);
+        if (n < 1.0) return vec3(1.0, 0.08, 0.52);
+        if (n < 2.0) return vec3(1.0, 0.09, 0.19);
+        if (n < 3.0) return vec3(1.0, 0.55, 0.06);
+        if (n < 4.0) return vec3(1.0, 0.92, 0.12);
+        if (n < 5.0) return vec3(0.12, 0.95, 0.32);
+        if (n < 6.0) return vec3(0.0, 0.9, 0.95);
+        if (n < 7.0) return vec3(0.1, 0.28, 1.0);
+        return vec3(0.62, 0.12, 1.0);
+      }
+
+      void main() {
+        vec2 cellCoord = vUv * 4.0;
+        vec2 cellId = floor(cellCoord);
+        vec2 local = fract(cellCoord);
+        float id = cellId.x + cellId.y * 4.0;
+
+        // Each tile cycles its own palette index at a slightly different beat.
+        float cellTime =
+          uTime * (1.65 + 0.38 * mod(id, 3.0)) + id * 0.29 + cellId.y * 0.17;
+        float beat = floor(cellTime);
+        float idx = cellId.x * 3.0 + cellId.y * 5.0 + beat;
+        vec3 tile = neonPalette(idx);
+
+        // Brief warm flash right after a tile switches colour.
+        float flash = 1.0 - smoothstep(0.0, 0.24, fract(cellTime));
+        tile = mix(tile, vec3(1.0, 0.96, 0.86), flash * 0.22);
+
+        // Subtle glossy sheen across the acrylic tile.
+        float sheen = smoothstep(0.0, 0.6, local.x * 0.72 + (1.0 - local.y) * 0.52);
+        tile *= 0.78 + 0.12 * sheen;
+
+        // Dark purple seams + bright glassy bevel around each tile edge.
+        vec2 edge = min(local, 1.0 - local);
+        float borderDist = min(edge.x, edge.y);
+        float inside = smoothstep(0.043, 0.064, borderDist);
+        float bevel = 1.0 - smoothstep(0.043, 0.125, borderDist);
+        vec3 seamColor = vec3(0.055, 0.016, 0.1);
+        tile += vec3(0.14, 0.115, 0.19) * bevel * (0.8 + uHype * 0.28);
+        tile *= 1.0 + uHype * 0.08;
+
+        // Rotating ray sweeps catch tiles during a dance party.
+        vec2 cellCenter = (cellId + 0.5) / 4.0 - 0.5;
+        float sweep = pow(
+          0.5 + 0.5 * sin(atan(cellCenter.y, cellCenter.x) * 3.0 - uTime * 3.6),
+          2.0
+        );
+        tile *= 1.0 + uHype * sweep * 0.22;
+
+        vec3 color = mix(seamColor, tile, inside);
+        float pulse = 0.92 + 0.08 * sin(cellTime * 3.14159);
+        float tileAlpha = (0.63 + 0.11 * uHype + uHype * sweep * 0.05) * pulse;
+        float alpha = mix(0.86, tileAlpha, inside);
+        gl_FragColor = vec4(color, clamp(alpha, 0.0, 0.9));
+      }
+    `,
+  });
+  const danceTile = new THREE.Mesh(
+    new THREE.PlaneGeometry(4, 4),
+    danceTileMaterial,
+  );
+  danceTile.rotation.x = -Math.PI / 2;
+  danceTile.position.y = 0.034;
+  danceTile.renderOrder = 2;
+  danceTile.visible = false;
+  scene.add(danceTile);
+  let danceTileTime = 0;
+  let danceTileHypeTarget = 0;
+
+  // Mirror disco ball that lowers over the fixed dance floor during a party.
+  const DISCO_BALL_LOW_Y = 4.4;
+  const DISCO_BALL_HIGH_Y = 13.5;
+  const discoLift = new THREE.Group();
+  discoLift.position.set(DISCO_FLOOR.x, DISCO_BALL_HIGH_Y, DISCO_FLOOR.y);
+  discoLift.visible = false;
+
+  const discoBallMaterial = new THREE.MeshStandardMaterial({
+    color: "#c6cfde",
+    metalness: 0.72,
+    roughness: 0.27,
+    flatShading: true,
+    emissive: "#20293a",
+    emissiveIntensity: 0.4,
+  });
+  const discoBallMesh = new THREE.Mesh(
+    new THREE.IcosahedronGeometry(0.62, 2),
+    discoBallMaterial,
+  );
+  discoBallMesh.castShadow = true;
+  discoLift.add(discoBallMesh);
+
+  const discoBand = new THREE.Mesh(
+    new THREE.TorusGeometry(0.632, 0.022, 6, 36),
+    new THREE.MeshStandardMaterial({
+      color: "#97a2b4",
+      metalness: 0.85,
+      roughness: 0.25,
+    }),
+  );
+  discoBand.rotation.x = Math.PI / 2;
+  discoLift.add(discoBand);
+
+  // Tiny colored glints fixed around the ball like reflected dance lights.
+  const glintColors = [
+    "#ff4d6d",
+    "#ffd166",
+    "#5dff8a",
+    "#4db8ff",
+    "#ff6ee7",
+    "#ffffff",
+  ];
+  const glintMaterials = glintColors.map(
+    (color) =>
+      new THREE.MeshStandardMaterial({
+        color,
+        emissive: color,
+        emissiveIntensity: 1.35,
+        roughness: 0.3,
+        metalness: 0.1,
+        toneMapped: false,
+      }),
+  );
+  const glintGeometry = new THREE.SphereGeometry(0.045, 8, 6);
+  const GLINT_COUNT = 34;
+  for (let i = 0; i < GLINT_COUNT; i += 1) {
+    const y = 1 - (i / (GLINT_COUNT - 1)) * 2;
+    const ring = Math.sqrt(Math.max(0, 1 - y * y));
+    const theta = i * 2.399963;
+    const glint = new THREE.Mesh(
+      glintGeometry,
+      glintMaterials[i % glintMaterials.length],
+    );
+    glint.position.set(
+      Math.cos(theta) * ring * 0.635,
+      y * 0.635,
+      Math.sin(theta) * ring * 0.635,
+    );
+    glint.scale.setScalar(0.72 + (i % 3) * 0.16);
+    discoLift.add(glint);
+  }
+
+  // Long thin suspension rod running upward out of the frame.
+  const discoRod = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.018, 0.018, 14, 6),
+    new THREE.MeshStandardMaterial({
+      color: "#aeb7c4",
+      metalness: 0.8,
+      roughness: 0.3,
+    }),
+  );
+  discoRod.position.y = 7.68;
+  discoLift.add(discoRod);
+
+  const discoBallLight = new THREE.PointLight("#b695ff", 0, 11, 2);
+  discoBallLight.position.set(0, 0.15, 0.9);
+  discoLift.add(discoBallLight);
+
+  // Fake volumetric light rays fanning from the ball. These are soft additive
+  // cones parented to the spinning rig, so they sweep the room for free —
+  // no extra lights, shadow maps or render passes.
+  const discoRays = new THREE.Group();
+  const discoRayMaterials: THREE.ShaderMaterial[] = [];
+  const DISCO_RAY_COLORS = [
+    "#ff67dd",
+    "#5cf4ff",
+    "#ffe76a",
+    "#72ff9e",
+    "#b184ff",
+    "#ff8266",
+  ];
+  const DISCO_RAY_COUNT = 12;
+  const rayReduceMotion =
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  for (let i = 0; i < DISCO_RAY_COUNT; i += 1) {
+    const azimuth =
+      (i / DISCO_RAY_COUNT) * Math.PI * 2 + (i % 2 ? 0.16 : -0.1);
+    // Tilt from straight down: some rays fall steeply, some graze outward.
+    const tilt = 0.3 + ((i * 0.618) % 1) * 0.78;
+    const verticalDrop = DISCO_BALL_LOW_Y - 0.18;
+    const length = (verticalDrop / Math.cos(tilt)) * (0.9 + ((i * 0.37) % 1) * 0.1);
+    const baseRadius = length * (0.17 + ((i * 0.53) % 1) * 0.08);
+    const geometry = new THREE.ConeGeometry(baseRadius, length, 20, 1, true);
+    // Move the apex (ball) to the cone's origin so beams pivot from the ball.
+    geometry.translate(0, -length / 2, 0);
+    const color = new THREE.Color(
+      DISCO_RAY_COLORS[i % DISCO_RAY_COLORS.length],
+    );
+    const material = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+      uniforms: {
+        uColor: { value: color },
+        uLength: { value: length },
+        uSeed: { value: i * 1.37 },
+        uTime: { value: 0 },
+        uLevel: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        uniform float uLength;
+        varying float vAlong;
+        varying vec3 vNormalW;
+        varying vec3 vViewDirW;
+        void main() {
+          vAlong = clamp(-position.y / uLength, 0.0, 1.0);
+          vec4 worldPos = modelMatrix * vec4(position, 1.0);
+          vNormalW = normalize(mat3(modelMatrix) * normal);
+          vViewDirW = normalize(cameraPosition - worldPos.xyz);
+          gl_Position = projectionMatrix * viewMatrix * worldPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        uniform float uTime;
+        uniform float uSeed;
+        uniform float uLevel;
+        varying float vAlong;
+        varying vec3 vNormalW;
+        varying vec3 vViewDirW;
+        void main() {
+          // Soft-facing falloff: brightest where the cone faces the camera,
+          // disappearing at its silhouette so there are no hard edges.
+          float facing = abs(dot(normalize(vNormalW), normalize(vViewDirW)));
+          float soft = pow(facing, 1.7);
+          float fadeNear = smoothstep(0.0, 0.08, vAlong);
+          float fadeFar = 1.0 - smoothstep(0.58, 1.0, vAlong);
+          float shimmer = 0.82 + 0.18 * sin(uTime * 2.1 + uSeed);
+          float alpha = soft * fadeNear * fadeFar * shimmer * uLevel;
+          gl_FragColor = vec4(uColor * (0.92 + soft * 0.5), alpha);
+        }
+      `,
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.rotation.z = tilt;
+    mesh.renderOrder = 2;
+    const pivot = new THREE.Group();
+    pivot.rotation.y = azimuth;
+    pivot.add(mesh);
+    discoRays.add(pivot);
+    discoRayMaterials.push(material);
+  }
+  discoRays.visible = false;
+  discoLift.add(discoRays);
+
+  scene.add(discoLift);
+
+  let discoBallTargetY = DISCO_BALL_HIGH_Y;
+  let discoBallSpin = 0;
+  let discoRayTime = 0;
 
   // Soft blob shadow that grounds each character on the mirror floor.
   const blobGeometry = new THREE.CircleGeometry(0.4, 24);
@@ -1230,6 +2138,16 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   plantRow.group.rotation.y = PLANT_ROW.rotation;
   scene.add(plantRow.group);
 
+  const christmasTree = buildChristmasTree();
+  christmasTree.group.position.set(CHRISTMAS_TREE.x, 0, CHRISTMAS_TREE.y);
+  christmasTree.group.rotation.y = CHRISTMAS_TREE.rotation;
+  scene.add(christmasTree.group);
+
+  const jukeboxTable = buildJukeboxTable();
+  jukeboxTable.group.position.set(JUKEBOX_TABLE.x, 0, JUKEBOX_TABLE.y);
+  jukeboxTable.group.rotation.y = JUKEBOX_TABLE.rotation;
+  scene.add(jukeboxTable.group);
+
   const characters = new Map<string, CharacterRig>();
   const shadows = new Map<string, THREE.Mesh>();
   const characterGroups: THREE.Group[] = [];
@@ -1250,6 +2168,8 @@ export function createWorld(canvas: HTMLCanvasElement): World {
     characterGroups,
     plantPickTargets: plantRow.targets,
     vendingPickTargets,
+    christmasTreePickTargets: [christmasTree.hit],
+    jukeboxPickTargets: [jukeboxTable.hit],
     width: 1,
     height: 1,
     autoFrame: true,
@@ -1389,7 +2309,80 @@ export function createWorld(canvas: HTMLCanvasElement): World {
       disposeObjectGroup(can.group);
     },
 
+    showDanceTile(x, y, hype) {
+      const moved =
+        !danceTile.visible ||
+        Math.hypot(danceTile.position.x - x, danceTile.position.z - y) >
+          0.01;
+      danceTile.position.set(x, 0.034, y);
+      danceTile.visible = true;
+      danceTileHypeTarget = hype ? 1 : 0;
+      if (moved && !hype) {
+        danceTileMaterial.uniforms.uHype.value = 0;
+      }
+    },
+
+    hideDanceTile() {
+      danceTile.visible = false;
+      danceTileHypeTarget = 0;
+      danceTileMaterial.uniforms.uHype.value = 0;
+    },
+
+    setDiscoBallLowered(lowered) {
+      discoBallTargetY = lowered ? DISCO_BALL_LOW_Y : DISCO_BALL_HIGH_Y;
+    },
+
+    setChristmasLights(on) {
+      for (const bulb of christmasTree.bulbs) {
+        bulb.material.emissiveIntensity = on ? 2.25 : 0.03;
+        bulb.material.color.copy(bulb.color);
+        if (!on) bulb.material.color.multiplyScalar(0.42);
+      }
+      christmasTree.star.color.set(on ? "#ffe293" : "#b99745");
+      christmasTree.star.emissiveIntensity = on ? 2.5 : 0.25;
+      christmasTree.light.intensity = on ? 5.5 : 0;
+    },
+
     update(dt) {
+      danceTileTime += dt;
+      danceTileMaterial.uniforms.uTime.value = danceTileTime;
+      const hype = danceTileMaterial.uniforms.uHype;
+      hype.value +=
+        (danceTileHypeTarget - hype.value) * Math.min(1, dt * 5);
+
+      // Smoothly lower / raise the mirror ball and spin it while it hangs.
+      const lift = Math.min(1, dt * 2.0);
+      discoLift.position.y +=
+        (discoBallTargetY - discoLift.position.y) * lift;
+      const dropFactor = Math.max(
+        0,
+        Math.min(
+          1,
+          (DISCO_BALL_HIGH_Y - discoLift.position.y) /
+            (DISCO_BALL_HIGH_Y - DISCO_BALL_LOW_Y),
+        ),
+      );
+      discoLift.visible = dropFactor > 0.012;
+      discoBallSpin += dt * (0.35 + dropFactor * 0.9);
+      discoLift.rotation.y = discoBallSpin;
+      discoBallLight.intensity = dropFactor * 2.4;
+
+      // Rays fade in once the ball is nearly seated and fade out on the way up.
+      const rayIn = Math.max(
+        0,
+        Math.min(1, (dropFactor - 0.8) / 0.18),
+      );
+      const rayLevel =
+        rayIn * rayIn * (3 - 2 * rayIn) * (rayReduceMotion ? 0.6 : 1);
+      discoRays.visible = rayLevel > 0.002;
+      if (discoRays.visible) {
+        discoRayTime += rayReduceMotion ? 0 : dt;
+        for (const material of discoRayMaterials) {
+          material.uniforms.uLevel.value = rayLevel * 0.2;
+          material.uniforms.uTime.value = discoRayTime;
+        }
+      }
+
       const step = Math.min(dt, 0.05);
       for (const can of activeCans.values()) {
         if (can.resting) continue;
@@ -1432,6 +2425,9 @@ export function createWorld(canvas: HTMLCanvasElement): World {
       // When controls are disabled the camera is being driven manually (an
       // entrance fly-through or a character drag), so leave it untouched.
       if (controls.enabled) controls.update();
+      scene.updateMatrixWorld();
+      camera.updateMatrixWorld();
+      renderReflection();
       renderer.render(scene, camera);
     },
 
@@ -1446,8 +2442,13 @@ export function createWorld(canvas: HTMLCanvasElement): World {
             geometries.add(object.geometry);
           }
           const material = object.material;
-          if (Array.isArray(material)) material.forEach((m) => materials.add(m));
-          else materials.add(material);
+          if (Array.isArray(material)) {
+            material.forEach((m) => {
+              if (!SHARED_MATERIALS.has(m)) materials.add(m);
+            });
+          } else if (!SHARED_MATERIALS.has(material)) {
+            materials.add(material);
+          }
         }
       });
       geometries.forEach((geometry) => geometry.dispose());
@@ -1457,6 +2458,8 @@ export function createWorld(canvas: HTMLCanvasElement): World {
     },
   };
 
+  // Christmas tree greets visitors with its lights already on.
+  world.setChristmasLights(true);
   return world;
 }
 
@@ -1564,8 +2567,13 @@ export function createPortrait(
             object.geometry.dispose();
           }
           const material = object.material;
-          if (Array.isArray(material)) material.forEach((m) => m.dispose());
-          else material.dispose();
+          if (Array.isArray(material)) {
+            material.forEach((m) => {
+              if (!SHARED_MATERIALS.has(m)) m.dispose();
+            });
+          } else if (!SHARED_MATERIALS.has(material)) {
+            material.dispose();
+          }
         }
       });
       renderer.dispose();

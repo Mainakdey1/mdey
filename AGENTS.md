@@ -28,3 +28,44 @@ Retain qualifying friction even if it is later fixed or worked around; record th
 Before the final response, run one reporting pass. If candidates remain, from this file's directory run `npx --no-install next internal agent-feedback-instructions` once without piping or truncating its output. Follow its output or error guidance. If a network sandbox blocks it, retry with network access; if it still returns no output, continue normally.
 
 <!-- END:nextjs-agent-feedback -->
+
+## People room: 3D prop and character rendering convention
+
+The People space uses Three.js with a mirror floor that renders the scene a
+second time. Three.js does per-material shader-program lookups on each pass,
+so too many distinct materials or separate meshes is the main CPU cost in the
+room. Follow the **design first, merge when settled** pattern for anything
+new:
+
+1. **Design with separate meshes first.** Build a new static prop (or chibi
+   part) from simple, readable primitives (`BoxGeometry`, `CylinderGeometry`,
+   etc.) and get the look right in the browser.
+2. **Merge once the design is settled.** Combine the static pieces into a few
+   vertex-coloured meshes using shared materials:
+   - Static props in `app/lib/room/world.ts`: call `mergePropGroup(group)` at
+     the end of the builder. Coffee machine, vending machine, Christmas tree,
+     boombox table, and the plant row already do this.
+   - Characters in `app/lib/room/character.ts`: use the per-group `ShapeSet`
+     and `build` for the head, torso, each arm/leg, and each carried prop.
+   The readable separate-part code stays in the builder; the merge runs
+   automatically on every build/load. When changing a prop's look later, edit
+   the separate parts as usual — no manual re-merge step is needed.
+3. **Keep dynamic parts out of the merge.** Anything animated, toggled, or
+   spawned/despawned must stay independent: set `userData.keep = true` before
+   calling `mergePropGroup` (e.g. Christmas-tree bulbs and the star), or keep
+   it outside the merged group (mirror ball, disco floor, rays, dispensed
+   cans, hover disc). Characters merge only within each animated group.
+4. **Leave raycast hit boxes separate.** Invisible `MeshBasicMaterial` hit
+   boxes with `opacity: 0` are skipped automatically; keep them as separate
+   meshes so click and hover picking keep working.
+5. **Reuse shared finishes — never make a material per mesh or per frame.**
+   Use the shared vertex-coloured materials (`PROP_MATTE`, `PROP_METAL`,
+   `PROP_GLASS`, `propGlowMaterial` for props; `MATTE`, `GOLD_MAT`, `GLOW_MAT`,
+   etc. for characters). They are registered in `SHARED_MATERIALS` so disposal
+   skips them. If a part needs a genuinely new finish, add a shared finish for
+   it instead of a unique material.
+6. **Re-verify after merging or adding a prop.** Check the prop and its
+   reflection in the room, toggle any dynamic pieces, hover/click its hit
+   area, confirm customisation still works if characters are involved, and
+   run `npx tsc --noEmit`, `npm run lint`, and `npm run build`.
+

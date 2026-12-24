@@ -9,7 +9,7 @@ export const metadata: Metadata = {
 
 export default function PeopleRoutePage() {
   return (
-    <main className="fixed inset-0 overflow-hidden bg-[#17191d] font-sans text-white">
+    <main className="fixed inset-0 overflow-hidden bg-[#070b14] font-sans text-white">
       <PeoplePage />
     </main>
   );

@@ -84,6 +84,40 @@ export class ChimePlayer {
     this.blip(second, start + 0.13, 0.14, 0.18);
   }
 
+  /** Short UI click for hovering any dock or header icon. */
+  playHover() {
+    const ctx = this.ensure();
+    if (!ctx || ctx.state !== "running") return;
+    const master = this.master;
+    if (!master) return;
+    const start = ctx.currentTime + 0.005;
+    for (const note of HOVER_CLICK) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = note.type;
+      osc.frequency.setValueAtTime(note.from, start + note.delay);
+      if (note.to !== note.from) {
+        osc.frequency.exponentialRampToValueAtTime(
+          note.to,
+          start + note.delay + note.duration,
+        );
+      }
+      gain.gain.setValueAtTime(0.0001, start + note.delay);
+      gain.gain.exponentialRampToValueAtTime(
+        note.gain ?? 0.8,
+        start + note.delay + 0.006,
+      );
+      gain.gain.exponentialRampToValueAtTime(
+        0.0001,
+        start + note.delay + note.duration,
+      );
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(start + note.delay);
+      osc.stop(start + note.delay + note.duration + 0.02);
+    }
+  }
+
   /** Close the audio context and release gesture listeners. */
   dispose() {
     this.detach?.();
@@ -152,6 +186,24 @@ export class ChimePlayer {
     osc.stop(at + duration + 0.02);
   }
 }
+
+/* -------------------------------------------------------------------------- */
+/* Per-icon hover clicks                                                      */
+/* -------------------------------------------------------------------------- */
+
+interface HoverNote {
+  type: OscillatorType;
+  from: number;
+  to: number;
+  delay: number;
+  duration: number;
+  gain?: number;
+}
+
+/** The home tile's warm rising tick — reused by every icon hover. */
+const HOVER_CLICK: HoverNote[] = [
+  { type: "triangle", from: 392, to: 523.25, delay: 0, duration: 0.075 },
+];
 
 /** Shared player for the People space. */
 export const chime = new ChimePlayer();

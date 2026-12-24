@@ -1,5 +1,7 @@
 "use client";
 
+import { PEOPLE_DOCK_TILE } from "./PeopleDock";
+
 interface PeopleMusicToggleProps {
   playing: boolean;
   ready: boolean;
@@ -33,12 +35,12 @@ export default function PeopleMusicToggle({
       }
       data-testid="people-music-neon-toggle"
       data-playing={playing}
-      className="group relative flex h-10 w-[3.5rem] shrink-0 items-center justify-center rounded-2xl bg-[#080b11]/35 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06),0_8px_24px_rgba(0,0,0,0.3)] backdrop-blur-md transition hover:scale-[1.03] hover:bg-[#080b11]/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70 disabled:cursor-wait disabled:opacity-45 sm:h-12 sm:w-[5.25rem]"
+      className={`${PEOPLE_DOCK_TILE} group disabled:cursor-wait`}
     >
       <svg
         viewBox="0 0 76 46"
         aria-hidden="true"
-        className={`neon-music-svg h-8 w-[3.25rem] overflow-visible sm:h-[2.9rem] sm:w-[4.8rem] ${
+        className={`neon-music-svg h-5 w-7 overflow-visible sm:h-6 sm:w-8 ${
           playing ? "is-playing" : ""
         }`}
       >

@@ -253,3 +253,218 @@ body {
     animation: none;
   }
 }
+
+/* Beveled frosted-glass icon tiles used by the People room orbit and corner
+   controls. The outer edge is a bright white rim, with inset bevel highlights
+   top-left and soft shadowing bottom-right so each tile reads as thick glass. */
+.people-glass-icon {
+  position: relative;
+  border: 1px solid rgba(255, 255, 255, 0.58);
+  background:
+    linear-gradient(
+      145deg,
+      rgba(255, 255, 255, 0.2) 0%,
+      rgba(255, 255, 255, 0.07) 32%,
+      rgba(255, 255, 255, 0.035) 58%,
+      rgba(255, 255, 255, 0.12) 100%
+    );
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.78),
+    inset 0 -2px 3px rgba(0, 0, 0, 0.36),
+    inset 1.5px 0 1px rgba(255, 255, 255, 0.3),
+    inset -1.5px 0 2px rgba(0, 0, 0, 0.24),
+    0 16px 38px rgba(0, 0, 0, 0.38);
+  -webkit-backdrop-filter: blur(40px) saturate(1.5);
+  backdrop-filter: blur(40px) saturate(1.5);
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    transform 180ms ease;
+}
+
+.people-glass-icon::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.58),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.3),
+    inset 1px 0 0 rgba(255, 255, 255, 0.24),
+    inset -1px 0 0 rgba(0, 0, 0, 0.2);
+}
+
+.people-glass-icon:hover {
+  border-color: rgba(255, 255, 255, 0.82);
+}
+
+.people-glass-icon[data-open="true"],
+.people-glass-icon[data-has-chibi="true"],
+.people-glass-icon[data-expanded="true"] {
+  border-color: rgba(255, 255, 255, 0.88);
+}
+
+/* Oval icon orbit around the People scene. Icons shrink and sit on an ellipse
+   surrounding the view, magnifying when hovered. */
+.people-orbit {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+}
+
+.people-orbit-slot {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+}
+
+@media (max-width: 767px) {
+  .people-orbit-slot.people-orbit-mobile-hidden {
+    display: none;
+  }
+}
+
+.people-orbit-home {
+  left: 16%;
+  top: 29%;
+}
+
+.people-orbit-working {
+  left: 84%;
+  top: 29%;
+}
+
+.people-orbit-thoughts {
+  left: 50%;
+  top: 11.7%;
+}
+
+.people-orbit-chat {
+  left: 16%;
+  top: 71%;
+}
+
+.people-orbit-music {
+  left: 84%;
+  top: 71%;
+}
+
+.people-orbit-chibi {
+  left: 50%;
+  top: 84%;
+}
+
+/* Expanded music player floats centre-stage above the orbit. */
+.people-orbit-music-open {
+  left: 50%;
+  top: 50%;
+  z-index: 50;
+}
+
+@media (max-width: 767px) {
+  .people-orbit-home {
+    left: 20%;
+    top: 30%;
+  }
+
+  .people-orbit-working {
+    left: 80%;
+    top: 30%;
+  }
+
+  .people-orbit-thoughts {
+    left: 50%;
+    top: 14%;
+  }
+
+  .people-orbit-chat {
+    left: 20%;
+    top: 72%;
+  }
+
+  .people-orbit-music {
+    left: 80%;
+    top: 72%;
+  }
+
+  .people-orbit-chibi {
+    left: 50%;
+    top: 86%;
+  }
+
+  .people-orbit-music-open {
+    left: 50%;
+    top: 50%;
+  }
+}
+
+/* Orbit icons magnify around the pointer; --dock-scale / --dock-lift are set
+   by PeopleDock. */
+.people-dock-item {
+  transform-origin: center center;
+  transform: translate3d(0, var(--dock-lift, 0px), 0)
+    scale(var(--dock-scale, 1));
+  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .people-dock-item {
+    transform: none !important;
+    transition: none;
+  }
+}
+
+/* Orbit icons flip in like pages, one after another from left to right once
+   Mainak has landed. */
+@keyframes people-dock-page-flip {
+  0% {
+    opacity: 0;
+    transform: perspective(1000px) translateY(14px) rotateY(-78deg) scale(0.9);
+  }
+  55% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1000px) translateY(0) rotateY(0deg) scale(1);
+  }
+}
+
+.people-dock-slot {
+  transform-origin: center center;
+  backface-visibility: hidden;
+  animation: people-dock-page-flip 560ms cubic-bezier(0.22, 0.9, 0.26, 1) both;
+  animation-delay: var(--flip-delay, 0ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .people-dock-slot {
+    animation: none;
+  }
+}
+
+/* Full-bleed picture well inside each orbit glass tile: the artwork fills the
+   tile like an app icon instead of leaving empty glass around a small glyph. */
+.people-icon-picture {
+  position: absolute;
+  inset: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 1.25rem;
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -2px 5px rgba(0, 0, 0, 0.36);
+}
+
+@media (min-width: 768px) {
+  .people-icon-picture {
+    inset: 8px;
+    border-radius: 1.7rem;
+  }
+}

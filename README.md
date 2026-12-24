@@ -48,6 +48,24 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000) in your browser. The page updates automatically when source files are changed.
 
+### People room: 3D prop & character convention
+
+When adding or changing 3D props or chibi parts in the People room, **design
+them as separate meshes first** (readable primitives in the builder) and
+**merge when the design is settled**:
+
+- Static props: call `mergePropGroup(group)` at the end of the builder in
+  `app/lib/room/world.ts`.
+- Characters: build each animated group through `ShapeSet` in
+  `app/lib/room/character.ts`.
+- Keep animated/toggled pieces separate (`userData.keep = true` before
+  merging), and leave invisible click hit boxes as their own meshes.
+- Reuse the shared vertex-coloured materials in `SHARED_MATERIALS`; don't
+  create a new material per mesh or per frame.
+
+This keeps the mirror floor's render pass cheap. Full rules are in
+[`AGENTS.md`](./AGENTS.md).
+
 ## Available Scripts
 
 | Command | Description |

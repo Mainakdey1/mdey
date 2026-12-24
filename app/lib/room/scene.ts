@@ -6,10 +6,11 @@
 export const FLOOR_RADIUS = 120;
 /** Radius of the inner space. */
 export const SPACE_RADIUS = 21;
-/** People wander and spawn inside this radius. */
-export const WALK_RADIUS = 10;
-/** A little extra walkable room so pairs can reach the coffee machine. */
-const COFFEE_WALK_RADIUS = 12.2;
+/** People wander and spawn inside this radius (large room so the crowd can
+ *  spread out and roam under the icon orbit). */
+export const WALK_RADIUS = 18;
+/** Absolute walkable edge, a little beyond the wander ring. */
+const WALK_LIMIT = 19.4;
 
 /** Shared position/rotation of the coffee machine prop in the 3D scene. */
 export const COFFEE_MACHINE = { x: -11.2, y: -5.2, rotation: 0.42 } as const;
@@ -21,6 +22,32 @@ export const VENDING_MACHINE = { x: 11.5, y: -4.8, rotation: -0.5 } as const;
 export const PLANT_ROW = { x: 0, y: -13.1, rotation: 0 } as const;
 /** Local x offsets of each pot in the row. */
 export const PLANT_ROW_POTS = [-3.9, -1.95, 0, 1.95, 3.9] as const;
+
+/** Christmas tree tucked behind the crowd on the left side of the floor. */
+export const CHRISTMAS_TREE = { x: -7.4, y: -11.2, rotation: 0.35 } as const;
+
+/** Diner table holding the retro boombox, mirroring the tree on the right. */
+export const JUKEBOX_TABLE = { x: 7.4, y: -11.2, rotation: -0.35 } as const;
+
+/** Fixed 4 x 4m RGB disco floor in the foreground, with its mirror ball. */
+export const DISCO_FLOOR = { x: 0, y: 4 } as const;
+
+/**
+ * World-space anchors of the oval People icon orbit. Each sits just outside
+ * the chibi walking radius (10m) around the room, with its own glowing pad on
+ * the floor. The HTML icons are projected from these positions every frame so
+ * they move with the camera and feel part of the 3D space.
+ */
+export const ICON_ANCHORS = {
+  home: { x: -19.5, y: 5.75, z: -7.5 },
+  thoughts: { x: 0, y: 9.75, z: -10.5 },
+  working: { x: 19.5, y: 5.75, z: -7.5 },
+  chat: { x: -11.25, y: 4.5, z: 18 },
+  music: { x: 11.25, y: 4.5, z: 18 },
+  chibi: { x: 0, y: 4.5, z: 22 },
+} as const;
+
+export type IconAnchorKey = keyof typeof ICON_ANCHORS;
 
 // The machine's front faces (+sin, +cos) after its rotation; two chibis can
 // stand side-by-side a little in front of the drip tray.
@@ -81,8 +108,23 @@ export const PLANTS: readonly PlantSpot[] = PLANT_ROW_POTS.map(
   },
 );
 
+/** Solid floor props that chibis must walk around. */
+const WALK_OBSTACLES: ReadonlyArray<{ x: number; y: number; r: number }> = [
+  { x: COFFEE_MACHINE.x, y: COFFEE_MACHINE.y, r: 1.25 },
+  { x: VENDING_MACHINE.x, y: VENDING_MACHINE.y, r: 1.15 },
+  { x: CHRISTMAS_TREE.x, y: CHRISTMAS_TREE.y, r: 0.95 },
+  { x: JUKEBOX_TABLE.x, y: JUKEBOX_TABLE.y, r: 1.15 },
+  ...PLANTS.map((plant) => ({ x: plant.x, y: plant.y, r: 0.62 })),
+];
+
 export function isWalkable(x: number, y: number) {
-  return x * x + y * y <= COFFEE_WALK_RADIUS * COFFEE_WALK_RADIUS;
+  if (x * x + y * y > WALK_LIMIT * WALK_LIMIT) return false;
+  for (const obstacle of WALK_OBSTACLES) {
+    const dx = x - obstacle.x;
+    const dy = y - obstacle.y;
+    if (dx * dx + dy * dy < obstacle.r * obstacle.r) return false;
+  }
+  return true;
 }
 
 /** True when a straight walk from A to B stays inside the walkable disc. */

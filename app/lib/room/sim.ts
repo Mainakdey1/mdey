@@ -20,9 +20,13 @@ import {
   yawFromQuat,
 } from "./physics";
 import {
+  CHRISTMAS_TREE,
   COFFEE_MACHINE,
   COFFEE_SPOTS,
+  DISCO_FLOOR,
+  JUKEBOX_TABLE,
   PLANTS,
+  VENDING_MACHINE,
   WALK_RADIUS,
   isWalkable,
   segmentWalkable,
@@ -42,6 +46,8 @@ export type AgentState =
   | "coffee"
   | "watering"
   | "collecting"
+  | "dancing"
+  | "group"
   | "held"
   | "thrown"
   | "returning"
@@ -94,6 +100,37 @@ export interface CanTrip {
   pace: number;
   /** Countdown while sipping the collected can. */
   timer: number;
+  returnX: number;
+  returnY: number;
+}
+
+export type DancePhase = "to" | "dancing" | "back";
+
+export type GroupPhase = "to" | "gathered";
+
+/** A chibi hanging out in a formation group at one of the room's areas. */
+export interface GroupTrip {
+  groupId: number;
+  slot: number;
+  phase: GroupPhase;
+  slotX: number;
+  slotY: number;
+  centerX: number;
+  centerY: number;
+  pace: number;
+  /** Seconds left before they either switch groups or wander off. */
+  stay: number;
+}
+
+/** A chibi's trip to a lit floor tile to dance for a while. */
+export interface DanceTrip {
+  phase: DancePhase;
+  tileX: number;
+  tileY: number;
+  slotX: number;
+  slotY: number;
+  angle: number;
+  pace: number;
   returnX: number;
   returnY: number;
 }
@@ -155,6 +192,12 @@ export interface Agent {
   watering: WateringTrip | null;
   /** Active trip to collect a vending-machine can from the floor. */
   canTrip: CanTrip | null;
+  /** Active trip to the lit dance tile; also drives the dance pose. */
+  danceTrip: DanceTrip | null;
+  /** Active social-group formation; null while not hanging out in a group. */
+  groupTrip: GroupTrip | null;
+  /** Last group they belonged to, so switches tend to visit a new area. */
+  lastGroupId: number;
   /** Set while held, thrown or returning; null during normal wandering. */
   flight: Flight | null;
   /** Remaining waypoints while sprinting in (e.g. around the coffee machine). */
@@ -165,6 +208,8 @@ export interface Agent {
   blocked: number;
   /** True while dropping into the space; can't be grabbed or chatted with. */
   entering: boolean;
+  /** Seconds an off-screen arrival waits before starting its run-in. */
+  arrivalDelay: number;
   /** Convex hull of this character's mesh in every animated pose. */
   support: readonly SupportPoint[];
 }
@@ -190,8 +235,19 @@ function pickWalkSpeed(rand: () => number) {
 const BLOCKED_GIVE_UP = 0.35;
 /** Steering angles (radians) tried when a walker's straight step is blocked. */
 const STEER_OFFSETS = [0, 0.45, -0.45, 0.9, -0.9, 1.35, -1.35];
-/** Chance a wandering chibi heads over to chat with the host when free. */
-const HOST_PULL = 0.34;
+/**
+ * Wander mix. The host sits at the centre, so only a modest share of walks
+ * head toward him; a similar share visits props around the edge and the rest
+ * spreads across the outer ring, keeping the crowd from bunching in the middle.
+ */
+const HOST_PULL = 0.06;
+const PROP_PULL = 0.24;
+const OTHER_PULL = 0.16;
+/** Keep free wander targets off the very centre and spaced from each other. */
+const WANDER_INNER_RADIUS = 4.0;
+const WANDER_SPACING = 1.75;
+/** Spawn spread keeps newcomers from piling on the central host. */
+const SPAWN_INNER_RADIUS = 1.6;
 
 /** Chance a pair of visitors turns a finished chat into a coffee run. */
 const COFFEE_CHANCE = 0.42;
@@ -228,6 +284,15 @@ const CAN_COLLECT_STUCK_TIME = 1.8;
 const CAN_DRINK_MIN = 1.9;
 const CAN_DRINK_SPAN = 0.7;
 
+/** Chibis dance in a ring around the lit tile. */
+const DANCE_SLOT_RADIUS = 1.15;
+const DANCE_PACE_MIN = 1.75;
+const DANCE_PACE_SPAN = 0.3;
+const DANCE_REACH = 0.32;
+const DANCE_STUCK_TIME = 1.6;
+/** If blocked this close to the tile, start dancing where they are. */
+const DANCE_NEAR_RADIUS = 2.15;
+
 /** Characters can be thrown outside the walking ring, but not off the floor. */
 const FLIGHT_LIMIT = 20;
 /** How long a dazed chibi lies on the floor before getting up. */
@@ -246,7 +311,10 @@ function isCrowd(agent: Agent) {
 export function canGrab(agent: Agent) {
   return (
     !agent.entering &&
-    (isCrowd(agent) || agent.state === "returning" || agent.state === "coffee")
+    (isCrowd(agent) ||
+      agent.state === "returning" ||
+      agent.state === "coffee" ||
+      agent.state === "group")
   );
 }
 
@@ -304,8 +372,13 @@ function pickSpawnPoint(
   // everyone. If the space is nearly full, fall back to the roomiest spot.
   let best: { x: number; y: number } | null = null;
   let bestScore = -1;
+  const outerSpawn = WALK_RADIUS - 1.2;
+  const innerSpawnSq = SPAWN_INNER_RADIUS * SPAWN_INNER_RADIUS;
+  const outerSpawnSq = outerSpawn * outerSpawn;
   for (let attempt = 0; attempt < 140; attempt += 1) {
-    const radius = Math.sqrt(rand()) * (WALK_RADIUS - 1.2);
+    const radius = Math.sqrt(
+      innerSpawnSq + rand() * (outerSpawnSq - innerSpawnSq),
+    );
     const theta = rand() * Math.PI * 2;
     const x = Math.cos(theta) * radius;
     const y = Math.sin(theta) * radius;
@@ -353,12 +426,18 @@ function makeAgent(
     cupTimer: 0,
     watering: null,
     canTrip: null,
+    danceTrip: null,
+    groupTrip: null,
+    lastGroupId: -1,
     flight: null,
     via: [],
     moving: false,
     blocked: 0,
     entering: false,
-    support: supportPointsForLook(lookForPerson(person)),
+    arrivalDelay: 0,
+    // Physics hull is computed lazily on first grab/throw so spawning a big
+    // arriving crowd never blocks the frame.
+    support: [],
   };
 }
 
@@ -381,6 +460,23 @@ export function spawnAgent(
   near?: { x: number; y: number },
 ): Agent {
   const agent = makeAgent(person, agents, rand, near);
+  if (!person.host) {
+    const trip = pickGroupTrip(agent, agents, rand, {
+      balanced: true,
+      bypassCap: true,
+    });
+    if (trip) {
+      trip.phase = "gathered";
+      agent.groupTrip = trip;
+      agent.x = trip.slotX;
+      agent.y = trip.slotY;
+      agent.tx = trip.slotX;
+      agent.ty = trip.slotY;
+      agent.state = "group";
+      agent.moving = false;
+      agent.angle = Math.atan2(trip.centerX - agent.x, trip.centerY - agent.y);
+    }
+  }
   agents.push(agent);
   return agent;
 }
@@ -402,8 +498,17 @@ export function spawnArrivingAgent(
     via?: { x: number; y: number }[];
   },
 ): Agent {
-  const target = pickSpawnPoint(agents, rand);
-  const agent = makeAgent(person, agents, rand, target);
+  const agent = makeAgent(person, agents, rand);
+  // Newcomers head straight to a free formation slot around the room's edge
+  // instead of drifting toward the crowded centre.
+  const arrivalGroup = pickGroupTrip(agent, agents, rand, {
+    balanced: true,
+    bypassCap: true,
+  });
+  const target = arrivalGroup
+    ? { x: arrivalGroup.slotX, y: arrivalGroup.slotY }
+    : pickSpawnPoint(agents, rand);
+  agent.groupTrip = arrivalGroup;
   const spawn: {
     x: number;
     y: number;
@@ -425,13 +530,16 @@ export function spawnArrivingAgent(
   agent.ty = target.y;
   agent.via = spawn.via?.map((point) => ({ ...point })) ?? [];
   agent.state = "arriving";
-  // Scale the sprint slightly with distance so far-side arrivals still reach
-  // the group at a similar beat, then drop to a stroll on arrival.
+  // Stagger BOTH the start of the run-in and the running speed so the crowd
+  // trickles in organically instead of everyone moving at the same instant.
   const runDistance = Math.hypot(target.x - spawn.x, target.y - spawn.y);
+  const runDuration = 2.0 + rand() * 5.0;
   agent.speed = Math.max(
-    7.2,
-    Math.min(11.5, runDistance / (4.8 + rand() * 1.2)),
+    3.0,
+    Math.min(11.5, runDistance / runDuration),
   );
+  agent.arrivalDelay = rand() * 5.2;
+  if (agent.arrivalDelay > 0.05) agent.moving = false;
   agent.angle = Math.atan2(
     (agent.via[0]?.x ?? agent.tx) - agent.x,
     (agent.via[0]?.y ?? agent.ty) - agent.y,
@@ -439,7 +547,7 @@ export function spawnArrivingAgent(
   agent.timer = 0;
   agent.chase = null;
   agent.bubble = null;
-  agent.moving = true;
+  if (agent.arrivalDelay <= 0.05) agent.moving = true;
   agents.push(agent);
   return agent;
 }
@@ -502,6 +610,11 @@ export function removeAgent(agents: Agent[], id: string): Person | null {
 export function grabAgent(agent: Agent) {
   if (agent.state === "held" || agent.state === "thrown") return;
 
+  // Build the physics hull on first grab (cached per look geometry).
+  if (agent.support.length === 0) {
+    agent.support = supportPointsForLook(lookForPerson(agent.person));
+  }
+
   const previous = agent.flight;
   const homeX = previous ? previous.homeX : agent.x;
   const homeY = previous ? previous.homeY : agent.y;
@@ -526,6 +639,7 @@ export function grabAgent(agent: Agent) {
   agent.partner = null;
   agent.chase = null;
   agent.bubble = null;
+  agent.groupTrip = null;
   agent.state = "held";
   agent.timer = 0;
   const upright = quatFromYaw(agent.angle);
@@ -617,6 +731,7 @@ function releaseForErrand(agent: Agent, agents: Agent[], rand: () => number) {
   agent.partner = null;
   agent.chase = null;
   agent.bubble = null;
+  agent.groupTrip = null;
   agent.blocked = 0;
   agent.moving = false;
   agent.bubbleCooldown = Math.max(agent.bubbleCooldown, 1.2);
@@ -642,7 +757,8 @@ export function startWatering(
       !agent.entering &&
       (agent.state === "idle" ||
         agent.state === "walk" ||
-        agent.state === "chat"),
+        agent.state === "chat" ||
+        agent.state === "group"),
   );
   if (candidates.length === 0) return null;
   const agent = candidates[Math.floor(rand() * candidates.length)];
@@ -667,6 +783,77 @@ export function startWatering(
 }
 
 /**
+ * Send up to `maxDancers` random free chibis to dance in a ring around a lit
+ * floor tile. Returns the chosen agents; they stay in the "dancing" state
+ * until `stopDanceParty` sends them back.
+ */
+export function startDanceParty(
+  agents: Agent[],
+  tileX: number,
+  tileY: number,
+  maxDancers: number,
+  rand: () => number = Math.random,
+): Agent[] {
+  const candidates = agents.filter(
+    (agent) =>
+      !agent.person.host &&
+      !agent.entering &&
+      (agent.state === "idle" ||
+        agent.state === "walk" ||
+        agent.state === "chat" ||
+        agent.state === "group"),
+  );
+  // Shuffle so different chibis join each party.
+  for (let i = candidates.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rand() * (i + 1));
+    [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+  }
+  const chosen = candidates.slice(0, Math.max(0, maxDancers));
+  if (chosen.length === 0) return [];
+
+  const count = chosen.length;
+  chosen.forEach((agent, index) => {
+    const angle = (index / count) * Math.PI * 2 + Math.PI / 4;
+    const slotX = tileX + Math.cos(angle) * DANCE_SLOT_RADIUS;
+    const slotY = tileY + Math.sin(angle) * DANCE_SLOT_RADIUS;
+    const returnX = agent.x;
+    const returnY = agent.y;
+    releaseForErrand(agent, agents, rand);
+    agent.state = "dancing";
+    agent.timer = 0;
+    agent.danceTrip = {
+      phase: "to",
+      tileX,
+      tileY,
+      slotX,
+      slotY,
+      angle,
+      pace: DANCE_PACE_MIN + rand() * DANCE_PACE_SPAN,
+      returnX,
+      returnY,
+    };
+  });
+  return chosen;
+}
+
+/** End the dance and send every dancer back to where they came from. */
+export function stopDanceParty(
+  agents: Agent[],
+  rand: () => number = Math.random,
+) {
+  for (const agent of agents) {
+    if (agent.state !== "dancing" || !agent.danceTrip) continue;
+    if (agent.danceTrip.phase === "back") continue;
+    agent.danceTrip.phase = "back";
+    agent.blocked = 0;
+    agent.moving = false;
+    agent.bubble = null;
+    agent.bubbleCooldown = Math.max(agent.bubbleCooldown, 1.5);
+    agent.timer = 0.45 + rand() * 0.8;
+  }
+}
+
+/**
  * Send the nearest free wandering chibi to collect a can that was dispensed
  * onto the floor. They walk over, pick it up (via `onCanCollected`), then
  * head back to where they were before. Returns null if nobody is free.
@@ -684,7 +871,8 @@ export function startCanCollection(
       !agent.entering &&
       (agent.state === "idle" ||
         agent.state === "walk" ||
-        agent.state === "chat"),
+        agent.state === "chat" ||
+        agent.state === "group"),
   );
   if (candidates.length === 0) return null;
 
@@ -721,6 +909,339 @@ interface WalkTarget {
   y: number;
   chase: Agent | null;
   chaseAngle: number;
+}
+
+/** Chance an idle chibi goes to hang out in a formation group. */
+const GROUP_PULL = 0.28;
+/** At most this many chibis are parked in groups at once, leaving roamers. */
+const GROUP_MAX_MEMBERS = 28;
+/** Groups are short-lived hangouts so chibis keep moving and mingling. */
+const GROUP_STAY_MIN = 2.4;
+const GROUP_STAY_SPAN = 3.6;
+/** Chance a chibi leaving a group hops straight to a different one. */
+const GROUP_SWITCH_CHANCE = 0.45;
+
+interface FormationGroup {
+  id: number;
+  x: number;
+  y: number;
+  slots: Array<{ x: number; y: number }>;
+}
+
+function circleFormation(
+  cx: number,
+  cy: number,
+  radius: number,
+  count: number,
+  phase: number,
+) {
+  return Array.from({ length: count }, (_, index) => {
+    const angle = phase + (index / count) * Math.PI * 2;
+    return {
+      x: cx + Math.cos(angle) * radius,
+      y: cy + Math.sin(angle) * radius,
+    };
+  });
+}
+
+function arcFormation(
+  cx: number,
+  cy: number,
+  width: number,
+  count: number,
+  bow: number,
+) {
+  return Array.from({ length: count }, (_, index) => {
+    const t = count > 1 ? index / (count - 1) - 0.5 : 0;
+    return {
+      x: cx + t * width,
+      y: cy + (0.25 - t * t) * bow,
+    };
+  });
+}
+
+/** Social areas around the room, away from the central disco floor. */
+const GROUP_FORMATIONS: FormationGroup[] = [
+  // Near the Home icon (upper-left)
+  {
+    id: 0,
+    x: -15.6,
+    y: -6.0,
+    slots: circleFormation(-15.6, -6.0, 1.02, 4, 0.4),
+  },
+  // Near the "What I'm working on rn" icon (upper-right)
+  {
+    id: 1,
+    x: 15.6,
+    y: -6.0,
+    slots: circleFormation(15.6, -6.0, 1.02, 4, 0.9),
+  },
+  // Near the Room Chat icon (lower-left)
+  {
+    id: 2,
+    x: -9.1,
+    y: 14.6,
+    slots: circleFormation(-9.1, 14.6, 1.02, 4, 0.2),
+  },
+  // Near the Music Player icon (lower-right)
+  {
+    id: 3,
+    x: 9.1,
+    y: 14.6,
+    slots: circleFormation(9.1, 14.6, 1.02, 4, 1.05),
+  },
+  // Near the Chibi Editor icon (bottom centre)
+  {
+    id: 4,
+    x: 0,
+    y: 17.2,
+    slots: circleFormation(0, 17.2, 1.02, 4, 0.35),
+  },
+  // Back-left arc
+  {
+    id: 5,
+    x: -10.5,
+    y: -13.6,
+    slots: circleFormation(-10.5, -13.6, 1.02, 4, 0.15),
+  },
+  // Back-right arc
+  {
+    id: 6,
+    x: 10.5,
+    y: -13.6,
+    slots: circleFormation(10.5, -13.6, 1.02, 4, 0.8),
+  },
+  // Back centre
+  {
+    id: 7,
+    x: 0,
+    y: -16.6,
+    slots: arcFormation(0, -16.6, 3.9, 4, 0.5),
+  },
+  // Mid-left edge
+  {
+    id: 8,
+    x: -16.8,
+    y: 4.0,
+    slots: circleFormation(-16.8, 4.0, 1.02, 4, 0.65),
+  },
+  // Mid-right edge
+  {
+    id: 9,
+    x: 16.8,
+    y: 4.0,
+    slots: circleFormation(16.8, 4.0, 1.02, 4, 1.3),
+  },
+];
+
+/**
+ * Choose a free formation slot for a chibi. Balanced mode spreads arrivals
+ * across the least-populated groups; preferDifferent avoids the group they
+ * just left so chibis rotate between areas.
+ */
+function pickGroupTrip(
+  agent: Agent,
+  agents: Agent[],
+  rand: () => number,
+  options: { preferDifferent?: boolean; balanced?: boolean; bypassCap?: boolean } = {},
+): GroupTrip | null {
+  if (agent.person.host) return null;
+  const { preferDifferent = false, balanced = false, bypassCap = false } = options;
+  if (!bypassCap) {
+    const alreadyGrouped = agents.filter(
+      (other) => other !== agent && other.groupTrip !== null,
+    ).length;
+    if (alreadyGrouped >= GROUP_MAX_MEMBERS) return null;
+  }
+
+  const occupancy = (groupId: number) =>
+    agents.filter(
+      (other) => other !== agent && other.groupTrip?.groupId === groupId,
+    ).length;
+
+  const buildCandidates = (skipGroupId: number | null) => {
+    const list: Array<{
+      group: FormationGroup;
+      freeSlots: Array<{ slot: { x: number; y: number }; index: number }>;
+    }> = [];
+    for (const group of GROUP_FORMATIONS) {
+      if (skipGroupId !== null && group.id === skipGroupId) continue;
+      const used = new Set<number>();
+      for (const other of agents) {
+        if (other === agent) continue;
+        if (other.groupTrip?.groupId === group.id) {
+          used.add(other.groupTrip.slot);
+        }
+      }
+      const freeSlots = group.slots
+        .map((slot, index) => ({ slot, index }))
+        .filter(
+          ({ slot, index }) => !used.has(index) && isWalkable(slot.x, slot.y),
+        );
+      if (freeSlots.length > 0) list.push({ group, freeSlots });
+    }
+    return list;
+  };
+
+  // Prefer a different area from the group they last visited; only fall
+  // back to the same group when no other has room.
+  let candidates = buildCandidates(agent.lastGroupId >= 0 ? agent.lastGroupId : null);
+  if (candidates.length === 0) candidates = buildCandidates(null);
+  if (candidates.length === 0) return null;
+
+  let chosen!: (typeof candidates)[number];
+  if (balanced) {
+    // Arrivals fill the least-populated areas first, spreading the crowd.
+    candidates.sort((a, b) => occupancy(a.group.id) - occupancy(b.group.id));
+    const least = occupancy(candidates[0].group.id);
+    const tied = candidates.filter((c) => occupancy(c.group.id) === least);
+    chosen = tied[Math.floor(rand() * tied.length)];
+  } else {
+    // Roamers and group-hoppers mostly move to a nearby neighbouring group
+    // around the ring (keeping movement out at the edges instead of cutting
+    // through the centre), with occasional long jumps for variety.
+    candidates.sort(
+      (a, b) =>
+        Math.hypot(agent.x - a.group.x, agent.y - a.group.y) -
+        Math.hypot(agent.x - b.group.x, agent.y - b.group.y),
+    );
+    const pool =
+      rand() < 0.72
+        ? candidates.slice(0, Math.min(3, candidates.length))
+        : candidates;
+    chosen = pool[Math.floor(rand() * pool.length)];
+    if (preferDifferent && chosen.group.id === agent.lastGroupId) {
+      const other = candidates.find((c) => c.group.id !== agent.lastGroupId);
+      if (other) chosen = other;
+    }
+  }
+
+  const choice = chosen.freeSlots[Math.floor(rand() * chosen.freeSlots.length)];
+  return {
+    groupId: chosen.group.id,
+    slot: choice.index,
+    phase: "to",
+    slotX: choice.slot.x,
+    slotY: choice.slot.y,
+    centerX: chosen.group.x,
+    centerY: chosen.group.y,
+    pace: 1.35 + rand() * 0.3,
+    stay: GROUP_STAY_MIN + rand() * GROUP_STAY_SPAN,
+  };
+}
+
+/** Send an idle chibi to a free slot in one of the formation groups. */
+function startGroupTrip(
+  agent: Agent,
+  agents: Agent[],
+  rand: () => number,
+  preferDifferent: boolean,
+): boolean {
+  const trip = pickGroupTrip(agent, agents, rand, { preferDifferent });
+  if (!trip) return false;
+  agent.groupTrip = trip;
+  agent.state = "group";
+  agent.partner = null;
+  agent.chase = null;
+  agent.bubble = null;
+  agent.moving = true;
+  agent.blocked = 0;
+  agent.timer = 0;
+  agent.angle = Math.atan2(trip.slotX - agent.x, trip.slotY - agent.y);
+  return true;
+}
+
+const GROUP_STUCK_TIME = 1.8;
+
+/** Walk to the assigned formation slot, hang out, then switch groups or leave. */
+function updateGroupTrip(
+  agent: Agent,
+  agents: Agent[],
+  dt: number,
+  rand: () => number,
+) {
+  const trip = agent.groupTrip;
+  if (!trip) {
+    agent.state = "idle";
+    return;
+  }
+
+  if (trip.phase === "to") {
+    const dx = trip.slotX - agent.x;
+    const dy = trip.slotY - agent.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.22) {
+      agent.x = trip.slotX;
+      agent.y = trip.slotY;
+      trip.phase = "gathered";
+      agent.moving = false;
+      agent.blocked = 0;
+      agent.angle = Math.atan2(
+        trip.centerX - agent.x,
+        trip.centerY - agent.y,
+      );
+      return;
+    }
+    const step = Math.min(dist, trip.pace * dt);
+    const moved = stepWalker(agent, agents, step, Math.atan2(dx, dy));
+    if (moved) {
+      agent.x = moved.x;
+      agent.y = moved.y;
+      agent.animT += step * 3.2;
+      agent.angle = moved.heading;
+      agent.moving = true;
+      agent.blocked = 0;
+    } else {
+      agent.blocked += dt;
+      if (agent.blocked >= GROUP_STUCK_TIME) {
+        agent.groupTrip = null;
+        agent.state = "idle";
+        agent.moving = false;
+        agent.blocked = 0;
+        agent.timer = 0.3 + rand() * 0.6;
+      }
+    }
+    return;
+  }
+
+  // Gathered: face the middle of the formation and chat occasionally.
+  agent.moving = false;
+  agent.angle = Math.atan2(trip.centerX - agent.x, trip.centerY - agent.y);
+
+  if (agent.bubble) {
+    if (agent.bubble.delay > 0) agent.bubble.delay -= dt;
+    else {
+      agent.bubble.ttl -= dt;
+      if (agent.bubble.ttl <= 0) agent.bubble = null;
+    }
+  }
+  agent.bubbleCooldown = Math.max(0, agent.bubbleCooldown - dt);
+  if (
+    !agent.bubble &&
+    agent.bubbleCooldown <= 0 &&
+    rand() < dt * 0.3
+  ) {
+    agent.bubble = {
+      text: pickLine(agent.person.relation, rand, false),
+      ttl: BUBBLE_TIME * 0.85,
+      delay: 0,
+    };
+    agent.bubbleCooldown = 4 + rand() * 4;
+  }
+
+  trip.stay -= dt;
+  if (trip.stay <= 0) {
+    agent.lastGroupId = trip.groupId;
+    agent.groupTrip = null;
+    agent.state = "idle";
+    agent.moving = false;
+    agent.timer = 0.15 + rand() * 0.35;
+    // Some chibis hop straight over to another group; the rest head back
+    // into the normal wander / chat / prop mix right away.
+    if (rand() < GROUP_SWITCH_CHANCE) {
+      startGroupTrip(agent, agents, rand, true);
+    }
+  }
 }
 
 /** Pick a free spot around `other` to stand at while chatting. */
@@ -796,20 +1317,74 @@ function pickHostTarget(
   return null;
 }
 
+/** Spots in front of props around the room that wandering chibis visit. */
+function towardCenter(x: number, y: number, distance: number) {
+  const r = Math.hypot(x, y) || 1;
+  return { x: x - (x / r) * distance, y: y - (y / r) * distance };
+}
+
+const PROP_VISIT_SPOTS: Array<{ x: number; y: number }> = [
+  ...COFFEE_SPOTS.map((spot) => ({ x: spot.x, y: spot.y })),
+  ...PLANTS.map((plant) => ({ x: plant.standX, y: plant.standY })),
+  towardCenter(CHRISTMAS_TREE.x, CHRISTMAS_TREE.y, 2.2),
+  towardCenter(JUKEBOX_TABLE.x, JUKEBOX_TABLE.y, 2.2),
+  {
+    x: VENDING_MACHINE.x + Math.sin(VENDING_MACHINE.rotation) * 1.9,
+    y: VENDING_MACHINE.y + Math.cos(VENDING_MACHINE.rotation) * 1.9,
+  },
+  { x: DISCO_FLOOR.x - 2.8, y: DISCO_FLOOR.y + 1.8 },
+  { x: DISCO_FLOOR.x + 2.8, y: DISCO_FLOOR.y + 1.8 },
+  { x: DISCO_FLOOR.x, y: DISCO_FLOOR.y + 3.2 },
+];
+
+/** Pick a free spot by one of the room's props for a casual visit. */
+function pickPropTarget(
+  agent: Agent,
+  agents: Agent[],
+  rand: () => number,
+): WalkTarget | null {
+  for (let attempt = 0; attempt < 18; attempt += 1) {
+    const spot = PROP_VISIT_SPOTS[Math.floor(rand() * PROP_VISIT_SPOTS.length)];
+    const x = spot.x + (rand() - 0.5) * 1.2;
+    const y = spot.y + (rand() - 0.5) * 1.2;
+    if (!isWalkable(x, y)) continue;
+    if (Math.hypot(x - agent.x, y - agent.y) < 1.8) continue;
+    if (!segmentWalkable(agent.x, agent.y, x, y)) continue;
+    if (
+      agents.some(
+        (other) =>
+          other !== agent &&
+          other.x !== undefined &&
+          Math.hypot(other.x - x, other.y - y) < SEPARATION + 0.25,
+      )
+    ) {
+      continue;
+    }
+    return { x, y, chase: null, chaseAngle: 0 };
+  }
+  return null;
+}
+
 function pickTarget(
   agent: Agent,
   agents: Agent[],
   rand: () => number,
 ): WalkTarget | null {
-  // Often drift toward the host so he always has someone to talk to.
+  // Occasionally drift toward the host so he always has someone to talk to.
   if (rand() < HOST_PULL) {
     const hostTarget = pickHostTarget(agent, agents, rand);
     if (hostTarget) return hostTarget;
   }
 
-  // Half the time, drift toward someone else in the space so that
-  // conversations happen without any pre-arranged pairing.
-  if (rand() < 0.5) {
+  // A similar share wanders over to check out a prop around the room's edge.
+  if (rand() < PROP_PULL) {
+    const propTarget = pickPropTarget(agent, agents, rand);
+    if (propTarget) return propTarget;
+  }
+
+  // Some walks drift toward someone else so conversations happen without any
+  // pre-arranged pairing.
+  if (rand() < OTHER_PULL) {
     const others = agents.filter(
       (other) =>
         other !== agent &&
@@ -832,18 +1407,24 @@ function pickTarget(
     }
   }
 
-  for (let attempt = 0; attempt < 28; attempt += 1) {
-    const radius = Math.sqrt(rand()) * (WALK_RADIUS - 0.6);
+  // Free wander: favour the outer ring instead of the crowded centre, and
+  // leave breathing room around the destination.
+  const outer = WALK_RADIUS - 0.6;
+  const innerSq = WANDER_INNER_RADIUS * WANDER_INNER_RADIUS;
+  const outerSq = outer * outer;
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const radius = Math.sqrt(innerSq + rand() * (outerSq - innerSq));
     const theta = rand() * Math.PI * 2;
     const x = Math.cos(theta) * radius;
     const y = Math.sin(theta) * radius;
     if (!isWalkable(x, y)) continue;
     if (!segmentWalkable(agent.x, agent.y, x, y)) continue;
-    if (Math.hypot(x - agent.x, y - agent.y) < 1.8) continue;
+    if (Math.hypot(x - agent.x, y - agent.y) < 2.2) continue;
     if (
       agents.some(
         (other) =>
-          other !== agent && Math.hypot(other.x - x, other.y - y) < SEPARATION,
+          other !== agent &&
+          Math.hypot(other.x - x, other.y - y) < WANDER_SPACING,
       )
     ) {
       continue;
@@ -862,6 +1443,8 @@ function blocksWalker(other: Agent) {
     other.state === "coffee" ||
     other.state === "watering" ||
     other.state === "collecting" ||
+    other.state === "dancing" ||
+    other.state === "group" ||
     other.state === "returning" ||
     other.state === "arriving" ||
     (other.state === "thrown" && Boolean(other.flight?.landed))
@@ -1398,6 +1981,115 @@ function updateCanTrip(
   }
 }
 
+/** Finish a dance errand and put the chibi back in the crowd. */
+function finishDanceTrip(agent: Agent, rand: () => number, snap = true) {
+  const trip = agent.danceTrip;
+  if (trip && snap) {
+    agent.x = trip.returnX;
+    agent.y = trip.returnY;
+  }
+  agent.danceTrip = null;
+  agent.state = "idle";
+  agent.partner = null;
+  agent.chase = null;
+  agent.blocked = 0;
+  agent.moving = false;
+  agent.timer = 0.45 + rand() * 0.9;
+  agent.bubbleCooldown = Math.max(agent.bubbleCooldown, 1.2);
+}
+
+/** Walk to a ring slot around the lit tile, dance, and later walk home. */
+function updateDanceTrip(
+  agent: Agent,
+  agents: Agent[],
+  dt: number,
+  rand: () => number,
+) {
+  const trip = agent.danceTrip;
+  if (!trip) {
+    agent.state = "idle";
+    return;
+  }
+
+  if (trip.phase === "to") {
+    const dx = trip.slotX - agent.x;
+    const dy = trip.slotY - agent.y;
+    const dist = Math.hypot(dx, dy);
+    const startDancing = () => {
+      agent.angle = Math.atan2(
+        trip.tileX - agent.x,
+        trip.tileY - agent.y,
+      );
+      trip.phase = "dancing";
+      agent.blocked = 0;
+      agent.moving = false;
+      agent.chase = null;
+      agent.bubble = null;
+    };
+    if (dist < DANCE_REACH) {
+      agent.x = trip.slotX;
+      agent.y = trip.slotY;
+      startDancing();
+      return;
+    }
+    const step = Math.min(dist, trip.pace * dt);
+    const moved = stepWalker(agent, agents, step, Math.atan2(dx, dy));
+    if (moved) {
+      agent.x = moved.x;
+      agent.y = moved.y;
+      agent.animT += step * 3.2;
+      agent.angle = moved.heading;
+      agent.moving = true;
+      agent.blocked = 0;
+    } else {
+      agent.blocked += dt;
+      if (agent.blocked >= DANCE_STUCK_TIME) {
+        if (Math.hypot(agent.x - trip.tileX, agent.y - trip.tileY) <= DANCE_NEAR_RADIUS) {
+          startDancing();
+        } else {
+          trip.phase = "back";
+          agent.blocked = 0;
+          agent.moving = false;
+        }
+      }
+    }
+    return;
+  }
+
+  if (trip.phase === "dancing") {
+    agent.angle = Math.atan2(trip.tileX - agent.x, trip.tileY - agent.y);
+    agent.moving = false;
+    return;
+  }
+
+  // phase === "back": return to the spot they left to join the party.
+  const dx = trip.returnX - agent.x;
+  const dy = trip.returnY - agent.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 0.08) {
+    finishDanceTrip(agent, rand, true);
+    return;
+  }
+  const step = Math.min(dist, trip.pace * dt);
+  const moved = stepWalker(agent, agents, step, Math.atan2(dx, dy));
+  if (moved) {
+    agent.x = moved.x;
+    agent.y = moved.y;
+    agent.animT += step * 3.2;
+    agent.angle = moved.heading;
+    agent.moving = true;
+    agent.blocked = 0;
+  } else {
+    agent.blocked += dt;
+    if (
+      agent.blocked >= DANCE_STUCK_TIME &&
+      Math.hypot(agent.x, agent.y) <= WALK_RADIUS + 0.4
+    ) {
+      finishDanceTrip(agent, rand, false);
+    }
+  }
+}
+
 function separate(agents: Agent[], pinned: Set<Agent> | null) {
   for (let i = 0; i < agents.length; i += 1) {
     for (let j = i + 1; j < agents.length; j += 1) {
@@ -1407,12 +2099,14 @@ function separate(agents: Agent[], pinned: Set<Agent> | null) {
         isCrowd(a) ||
         a.state === "coffee" ||
         a.state === "watering" ||
-        a.state === "collecting";
+        a.state === "collecting" ||
+        a.state === "dancing";
       const bMobile =
         isCrowd(b) ||
         b.state === "coffee" ||
         b.state === "watering" ||
-        b.state === "collecting";
+        b.state === "collecting" ||
+        b.state === "dancing";
       if (!aMobile || !bMobile) continue;
 
       let dx = b.x - a.x;
@@ -1489,6 +2183,12 @@ export function updateAgents(
 
     // --- Running in from beyond the screen edge after the host lands.
     if (agent.state === "arriving") {
+      if (agent.arrivalDelay > 0) {
+        // Wait just outside the frame before starting the run-in.
+        agent.arrivalDelay = Math.max(0, agent.arrivalDelay - dt);
+        agent.moving = false;
+        continue;
+      }
       const goal = agent.via[0] ?? { x: agent.tx, y: agent.ty };
       const dx = goal.x - agent.x;
       const dy = goal.y - agent.y;
@@ -1505,10 +2205,27 @@ export function updateAgents(
         // The sprint is only for the run-in; back to a normal stroll now
         // that they've reached the area.
         agent.speed = pickWalkSpeed(rand);
+        agent.partner = null;
+        agent.chase = null;
+        agent.bubble = null;
+        agent.blocked = 0;
+        agent.moving = false;
+        if (agent.groupTrip) {
+          const trip = agent.groupTrip;
+          trip.phase = "gathered";
+          agent.x = trip.slotX;
+          agent.y = trip.slotY;
+          agent.angle = Math.atan2(
+            trip.centerX - agent.x,
+            trip.centerY - agent.y,
+          );
+          agent.state = "group";
+          agent.timer = 0;
+          continue;
+        }
         agent.state = "idle";
         agent.timer = 0.25 + rand() * 0.9;
         agent.bubbleCooldown = 0.4 + rand() * 1.4;
-        agent.moving = false;
         continue;
       }
       const step = Math.min(dist, agent.speed * dt);
@@ -1618,6 +2335,13 @@ export function updateAgents(
     }
     agent.bubbleCooldown = Math.max(0, agent.bubbleCooldown - dt);
 
+    // --- Social group formation: gather, hang out, then rotate groups.
+    if (agent.state === "group") {
+      if (agent.groupTrip) updateGroupTrip(agent, agents, dt, rand);
+      else agent.state = "idle";
+      continue;
+    }
+
     // --- Coffee run: walk out in a pair, wait at the machine, walk back.
     if (agent.state === "coffee") {
       if (agent.coffee) updateCoffeeTrip(agent, agents, dt, rand);
@@ -1639,6 +2363,13 @@ export function updateAgents(
       } else {
         agent.state = "idle";
       }
+      continue;
+    }
+
+    // --- Dance party: walk to the lit tile, dance, and later walk home.
+    if (agent.state === "dancing") {
+      if (agent.danceTrip) updateDanceTrip(agent, agents, dt, rand);
+      else agent.state = "idle";
       continue;
     }
 
@@ -1767,6 +2498,11 @@ export function updateAgents(
     // The host chats with anyone who comes close, but never wanders off.
     if (agent.person.host) {
       agent.timer = 0.35 + rand() * 0.5;
+      continue;
+    }
+
+    // Go hang out in a group formation somewhere around the room.
+    if (rand() < GROUP_PULL && startGroupTrip(agent, agents, rand, false)) {
       continue;
     }
 

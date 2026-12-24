@@ -141,6 +141,51 @@ function formatFullTime(iso: string) {
  * Modern glass room-chat panel. Anyone can read; registered chibis can post.
  * Polls every 2 seconds while open and pauses when the tab is hidden.
  */
+/** Dock launcher card for room chat. Keeps the compact card size on
+ *  desktop and the square glass app tile on small screens. */
+export function PeopleChatLauncher({
+  count,
+  open,
+  onToggle,
+}: {
+  count: number;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-label={
+        open
+          ? `Close room chat, ${count} in the space`
+          : `Open room chat, ${count} in the space`
+      }
+      aria-expanded={open}
+      aria-controls="people-chat-panel"
+      data-testid="people-chat-toggle"
+      data-open={open}
+      className="people-glass-icon block size-[5.5rem] shrink-0 overflow-hidden rounded-[1.625rem] p-0 text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/80 md:size-[8.25rem] md:rounded-[2.25rem]"
+    >
+      <span className="people-icon-picture bg-[radial-gradient(circle_at_50%_36%,rgba(92,244,255,0.42),rgba(16,36,74,0.72)_54%,rgba(8,12,24,0.86)_84%)]">
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 opacity-25 [background-image:radial-gradient(rgba(255,255,255,0.75)_1px,transparent_1.2px)] [background-size:9px_9px]"
+        />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-4 -right-3 size-14 rounded-full bg-[#5cf4ff]/30 blur-xl"
+        />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-5 -left-3 size-14 rounded-full bg-[#7a6cff]/30 blur-xl"
+        />
+        <ChatIcon className="relative size-10 text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.5)] md:size-14" />
+      </span>
+    </button>
+  );
+}
+
 export default function PeopleChat({
   open,
   onOpenChange,
@@ -428,86 +473,12 @@ export default function PeopleChat({
 
   return (
     <>
-      {!open && (
-        <div className="pointer-events-none absolute bottom-3 left-3 z-30 sm:bottom-5 sm:left-5">
-          {/* Twin of the compact music player card: same width, glass shell,
-              header, 16:9 media well, footer and OPEN pill. On narrow screens
-              it shrinks to a glass app tile so it never meets the player. */}
-          <button
-            type="button"
-            onClick={() => onOpenChange(true)}
-            aria-label={`Open room chat, ${roster.length} in the space`}
-            title="Open room chat"
-            data-testid="people-chat-toggle"
-            className="pointer-events-auto relative block h-[min(7.5rem,calc(100vw_-_16rem))] w-[min(7.5rem,calc(100vw_-_16rem))] overflow-hidden rounded-3xl border border-white/15 bg-[#0b0e14]/70 p-0 text-left text-white shadow-[0_22px_60px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-xl transition hover:border-white/30 hover:bg-black/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60 sm:h-auto sm:w-[14rem]"
-          >
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/[0.11] via-transparent to-white/[0.04]"
-            />
-
-            {/* Desktop / tablet twin card */}
-            <span className="relative hidden sm:block">
-              <span className="relative flex items-center gap-2.5 px-3 pt-2.5 pb-2">
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-white/[0.08] text-white/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]">
-                  <ChatIcon />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[9px] leading-none font-semibold tracking-[0.22em] text-white/45 uppercase">
-                    Room chat
-                  </span>
-                  <span className="mt-1 block truncate text-[13px] leading-tight font-semibold text-white/95">
-                    {roster.length} in the space
-                  </span>
-                </span>
-                <span className="rounded-full border border-white/15 bg-white/[0.07] px-1.5 py-0.5 text-[8px] font-semibold tracking-[0.16em] text-white/50 uppercase">
-                  Live
-                </span>
-              </span>
-
-              {/* Same 16:9 media well as the player, holding the retro icon. */}
-              <span className="relative mx-2.5 block overflow-hidden rounded-2xl border border-white/15 bg-black/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),inset_0_0_0_1px_rgba(255,255,255,0.04)]">
-                <span className="relative flex aspect-video w-full items-center justify-center">
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_42%,rgba(255,255,255,0.12),transparent_64%)]"
-                  />
-                  <ChatIcon className="relative size-16 text-white/95 drop-shadow-[0_2px_0_rgba(0,0,0,0.35)]" />
-                </span>
-              </span>
-
-              <span className="relative flex items-center gap-2 px-3 pt-2 pb-2.5">
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[11px] leading-snug font-medium text-white/80">
-                    Public room chat
-                  </span>
-                  <span className="block truncate text-[10px] leading-snug text-white/40">
-                    Tap to open the room chat
-                  </span>
-                </span>
-                <span className="shrink-0 rounded-full border border-white/15 bg-white/[0.08] px-2.5 py-1 text-[9px] font-semibold tracking-[0.12em] text-white/65 uppercase">
-                  Open
-                </span>
-              </span>
-            </span>
-
-            {/* Small-screen glass app tile */}
-            <span className="relative flex h-full w-full flex-col items-center justify-center gap-1.5 sm:hidden">
-              <ChatIcon className="size-12 text-white/95 drop-shadow-[0_1px_0_rgba(0,0,0,0.35)] max-[379px]:size-10" />
-              <span className="text-[9px] font-semibold tracking-[0.2em] text-white/55 uppercase">
-                Chat
-              </span>
-            </span>
-          </button>
-        </div>
-      )}
-
       {open && (
         <aside
           id="people-chat-panel"
           aria-label="Room chat"
           data-testid="people-chat-panel"
-          className="pointer-events-auto absolute inset-x-2 bottom-2 z-50 flex h-[min(70dvh,34rem)] flex-col overflow-hidden rounded-3xl border border-white/15 bg-[#0b0e14]/75 text-white shadow-[0_22px_60px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-xl sm:inset-x-auto sm:bottom-5 sm:left-5 sm:z-30 sm:h-[min(34rem,calc(100dvh_-_7rem))] sm:w-[21rem] lg:w-[22rem]"
+          className="pointer-events-auto absolute top-1/2 left-1/2 z-50 flex h-[min(34rem,calc(100dvh_-_7rem))] w-[min(22rem,calc(100vw_-_1rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-3xl border border-white/15 bg-[#0b0e14]/75 text-white shadow-[0_22px_60px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-xl"
         >
           <div
             aria-hidden="true"

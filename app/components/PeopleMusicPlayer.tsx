@@ -46,6 +46,16 @@ const PLAYLIST = [
     title: "Light It Up (Remix)",
     artist: "Major Lazer · Nyla · Fuse ODG",
   },
+  {
+    id: "EoVQ_TQFJy0",
+    title: "End of Beginning",
+    artist: "Djo",
+  },
+  {
+    id: "AG-erEMhumc",
+    title: "you broke me first",
+    artist: "Tate McRae",
+  },
 ] as const;
 
 /** Random playlist position, avoiding the track that just played. */
@@ -478,6 +488,11 @@ const PeopleMusicPlayer = forwardRef<
   useImperativeHandle(ref, () => ({ togglePlayback }));
 
   const ready = status === "ready";
+  // Collapsed tiles show the pixel-art cover until playback actually starts;
+  // once playing, the live YouTube embed stays visible inside the icon too.
+  const embedVisible = expanded || playing;
+  const compactSlide =
+    "transition-transform duration-[520ms] ease-[cubic-bezier(0.4,0,0.2,1)] will-change-transform motion-reduce:transition-none";
 
   return (
     <div className="relative" data-testid="people-music-player">
@@ -524,48 +539,81 @@ const PeopleMusicPlayer = forwardRef<
           </header>
         )}
 
-        {/* The visible official YouTube embed. Inert while compact so clicks
-            land on the expand overlay instead of YouTube's iframe. */}
+        {/* The official YouTube embed stays mounted in every state. In the
+            compact tile the pixel-art cover slides out left when playback
+            starts while the live video slides in from the right; pausing
+            reverses the slide back to the icon. */}
         <div
           inert={!expanded || undefined}
+          aria-hidden={!embedVisible || undefined}
           className={
             expanded
               ? "relative mx-2.5 overflow-hidden rounded-2xl border border-white/30 bg-black/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.3),inset_0_0_0_1px_rgba(255,255,255,0.06)]"
-              : "people-icon-picture bg-black/35"
+              : "people-icon-picture bg-black"
           }
         >
           <div
             className={
               expanded
                 ? "relative aspect-video w-full"
-                : "absolute top-1/2 left-1/2 aspect-video h-full w-auto -translate-x-1/2 -translate-y-1/2"
+                : `absolute inset-0 ${compactSlide} ${
+                    playing ? "translate-x-0" : "translate-x-[105%]"
+                  }`
             }
           >
             <div
-              ref={mountRef}
-              className="absolute inset-0 h-full w-full [&_iframe]:absolute [&_iframe]:inset-0 [&_iframe]:h-full [&_iframe]:w-full [&_iframe]:border-0"
-            />
-            {status === "loading" && (
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#11151c] text-white/55">
-                <Equalizer playing={false} />
-                {expanded && (
-                  <span className="text-[10px] font-medium tracking-[0.18em] uppercase">
-                    Tuning in…
+              className={
+                expanded
+                  ? "absolute inset-0"
+                  : "absolute top-1/2 left-1/2 aspect-video h-full w-auto -translate-x-1/2 -translate-y-1/2"
+              }
+            >
+              <div
+                ref={mountRef}
+                className="absolute inset-0 h-full w-full [&_iframe]:absolute [&_iframe]:inset-0 [&_iframe]:h-full [&_iframe]:w-full [&_iframe]:border-0"
+              />
+              {status === "loading" && (
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#11151c] text-white/55">
+                  <Equalizer playing={false} />
+                  {expanded && (
+                    <span className="text-[10px] font-medium tracking-[0.18em] uppercase">
+                      Tuning in…
+                    </span>
+                  )}
+                </div>
+              )}
+              {status === "error" && (
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#11151c] px-4 text-center">
+                  <span className="text-[11px] font-semibold text-white/80">
+                    YouTube player unavailable
                   </span>
-                )}
-              </div>
-            )}
-            {status === "error" && (
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#11151c] px-4 text-center">
-                <span className="text-[11px] font-semibold text-white/80">
-                  YouTube player unavailable
-                </span>
-                <span className="text-[10px] leading-snug text-white/45">
-                  Check your connection or open the official video below.
-                </span>
-              </div>
-            )}
+                  <span className="text-[10px] leading-snug text-white/45">
+                    Check your connection or open the official video below.
+                  </span>
+                </div>
+              )}
+            </div>
           </div>
+
+          {!expanded && (
+            <span
+              aria-hidden="true"
+              data-testid="people-music-cover"
+              className={`absolute inset-0 bg-black ${compactSlide} ${
+                playing ? "-translate-x-[105%]" : "translate-x-0"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className="absolute inset-0 bg-contain bg-center bg-no-repeat"
+                style={{ backgroundImage: "url('/music-icon.png')" }}
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/10 via-transparent to-black/20"
+              />
+            </span>
+          )}
         </div>
 
         {expanded && (
@@ -647,7 +695,7 @@ const PeopleMusicPlayer = forwardRef<
             onClick={expand}
             aria-label="Expand music player"
             title="Open player"
-            className="absolute inset-0 z-30 cursor-pointer rounded-[2rem] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white/80"
+            className="absolute inset-0 z-30 cursor-pointer rounded-[1.625rem] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white/80 md:rounded-[2.25rem]"
           />
         )}
       </section>

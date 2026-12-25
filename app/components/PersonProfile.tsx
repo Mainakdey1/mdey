@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { RELATION_LABEL, lookForPerson, type Person } from "../lib/people";
 import { createPortrait, type Portrait } from "../lib/room/world";
 
@@ -8,9 +14,15 @@ interface PersonProfileProps {
   person: Person;
   onClose: () => void;
   /** Present only when this is the visitor's own chibi. */
-  onEdit?: () => void;
+  onEdit?: (trigger: HTMLButtonElement) => void;
   /** Present only when this is the visitor's own chibi. */
   onRemove?: () => Promise<void>;
+  /** Origin geometry for the People portal expansion transition. */
+  overlayStyle?: CSSProperties;
+  /** True while the profile is collapsing back to its origin icon. */
+  closing?: boolean;
+  /** Only the Chibi Editor icon entry animates; in-room chibi clicks stay instant. */
+  animated?: boolean;
 }
 
 /** Full-screen profile shown when a character is clicked in the space. */
@@ -19,6 +31,9 @@ export default function PersonProfile({
   onClose,
   onEdit,
   onRemove,
+  overlayStyle,
+  closing = false,
+  animated = false,
 }: PersonProfileProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
@@ -103,7 +118,14 @@ export default function PersonProfile({
       role="dialog"
       aria-modal="true"
       aria-label={person.name}
-      className="fixed inset-0 z-[900] flex flex-col overflow-y-auto bg-[#070a0f] font-sans text-white"
+      style={animated ? overlayStyle : undefined}
+      className={`${
+        animated
+          ? closing
+            ? "room-app-leave"
+            : "room-app-enter"
+          : ""
+      } fixed inset-0 z-[900] flex flex-col overflow-y-auto bg-[#070a0f] font-sans text-white`.trim()}
     >
       <div
         aria-hidden="true"
@@ -183,7 +205,7 @@ export default function PersonProfile({
                   {onEdit && (
                     <button
                       type="button"
-                      onClick={onEdit}
+                      onClick={(event) => onEdit?.(event.currentTarget)}
                       className="rounded-full border border-white/20 bg-white/10 px-5 py-2.5 text-sm font-medium text-white transition hover:border-white/35 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60"
                     >
                       Edit chibi

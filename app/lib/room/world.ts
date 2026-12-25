@@ -64,8 +64,8 @@ export const LIGHT_PALETTE: WorldPalette = {
   floorBase: "#1b2536",
   mirror: "#dbe6f7",
   reflectivity: 0.48,
-  gridColor: "#0a101c",
-  gridOpacity: 0.52,
+  gridColor: "#526b96",
+  gridOpacity: 0.45,
   gridStart: 14,
   gridEnd: 30,
   fadeStart: 30,
@@ -122,6 +122,8 @@ export interface World {
   setDiscoBallLowered(lowered: boolean): void;
   /** Show/hide the Christmas tree's festive bulbs, star and glow. */
   setChristmasLights(on: boolean): void;
+  /** Show/hide the distant winter train (tied to snow mode + landing). */
+  setArcticTrainVisible(on: boolean): void;
   /** Advance small world props such as falling soda cans. */
   update(dt: number): void;
   render(): void;
@@ -1584,6 +1586,1320 @@ function buildPlantRow(): {
   return { group: row, targets };
 }
 
+
+/* -------------------------------------------------------------------------- */
+/* Distant winter train (main camera layer only)                              */
+/* -------------------------------------------------------------------------- */
+
+const ARCTIC_LAYER = 1;
+const ARCTIC_TRAIN_SPEED = 4.6;
+const ARCTIC_TRAIN_SCALE = 1.15;
+
+/** Rounded rectangle centred on (cx, cy), used for panels and body profiles. */
+function trainRoundedRect(
+  w: number,
+  h: number,
+  r: number,
+  cx = 0,
+  cy = 0,
+): THREE.Shape {
+  const radius = Math.max(0.001, Math.min(r, w / 2, h / 2));
+  const x = cx - w / 2;
+  const y = cy - h / 2;
+  const shape = new THREE.Shape();
+  shape.moveTo(x + radius, y);
+  shape.lineTo(x + w - radius, y);
+  shape.quadraticCurveTo(x + w, y, x + w, y + radius);
+  shape.lineTo(x + w, y + h - radius);
+  shape.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  shape.lineTo(x + radius, y + h);
+  shape.quadraticCurveTo(x, y + h, x, y + h - radius);
+  shape.lineTo(x, y + radius);
+  shape.quadraticCurveTo(x, y, x + radius, y);
+  return shape;
+}
+
+/**
+ * Extrude an (x, y) cross-section along Z. `depth` is the thickness of the
+ * flat-sided core; the bevel adds `bevel` on each face, so the finished body is
+ * `depth + 2 * bevel` wide with softly rounded edges.
+ */
+function trainExtrudeZ(
+  shape: THREE.Shape,
+  depth: number,
+  bevel: number,
+  bevelSegments = 2,
+  curveSegments = 8,
+): THREE.BufferGeometry {
+  const geometry = new THREE.ExtrudeGeometry(shape, {
+    depth: Math.max(depth - bevel * 2, 0.01),
+    steps: 1,
+    curveSegments,
+    bevelEnabled: bevel > 0,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments,
+  });
+  geometry.translate(0, 0, -depth / 2);
+  return geometry;
+}
+
+/** Extrude a (z, y) cross-section along the train's X axis, centred on X. */
+function trainExtrudeX(
+  shape: THREE.Shape,
+  length: number,
+  bevel: number,
+  bevelSegments = 2,
+  curveSegments = 10,
+): THREE.BufferGeometry {
+  const depth = Math.max(length - bevel * 2, 0.01);
+  const geometry = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    steps: 1,
+    curveSegments,
+    bevelEnabled: bevel > 0,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments,
+  });
+  geometry.translate(0, 0, -depth / 2);
+  geometry.rotateY(Math.PI / 2);
+  return geometry;
+}
+
+/** Domed roof / snow cross-section in (z, y), extruded along X. */
+function trainArchShape(
+  width: number,
+  base: number,
+  top: number,
+  skirt = 0.1,
+): THREE.Shape {
+  const hw = width / 2;
+  const rise = Math.max(0.05, top - base);
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, base - skirt);
+  shape.lineTo(-hw, base);
+  shape.bezierCurveTo(
+    -hw * 0.9,
+    base + rise * 0.62,
+    -hw * 0.5,
+    top,
+    0,
+    top,
+  );
+  shape.bezierCurveTo(
+    hw * 0.5,
+    top,
+    hw * 0.9,
+    base + rise * 0.62,
+    hw,
+    base,
+  );
+  shape.lineTo(hw, base - skirt);
+  shape.closePath();
+  return shape;
+}
+
+function makeTrainBannerTexture() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1024;
+  canvas.height = 256;
+  const ctx = canvas.getContext("2d");
+
+  if (ctx) {
+    const { width, height } = canvas;
+    const notch = 84;
+
+    // Swallowtail cloth, matching the trailing reference banner.
+    const traceCloth = () => {
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(width, 0);
+      ctx.lineTo(width, height);
+      ctx.lineTo(0, height);
+      ctx.lineTo(notch, height / 2);
+      ctx.closePath();
+    };
+    traceCloth();
+    const cloth = ctx.createLinearGradient(0, 0, 0, height);
+    cloth.addColorStop(0, "#fffdf8");
+    cloth.addColorStop(0.5, "#f6f1e6");
+    cloth.addColorStop(1, "#dfd6c4");
+    ctx.fillStyle = cloth;
+    ctx.fill();
+
+    ctx.save();
+    traceCloth();
+    ctx.clip();
+
+    // Billowing fabric folds.
+    const folds: Array<[number, number, number]> = [
+      [128, 60, 0.11],
+      [300, 46, 0.075],
+      [548, 58, 0.08],
+      [760, 44, 0.07],
+      [916, 56, 0.06],
+    ];
+    for (const [x, w, alpha] of folds) {
+      const fold = ctx.createLinearGradient(x, 0, x + w, 0);
+      fold.addColorStop(0, "rgba(72,88,112,0)");
+      fold.addColorStop(0.45, `rgba(72,88,112,${alpha})`);
+      fold.addColorStop(0.62, `rgba(255,255,255,${alpha * 0.9})`);
+      fold.addColorStop(1, "rgba(72,88,112,0)");
+      ctx.fillStyle = fold;
+      ctx.fillRect(x, 0, w, height);
+    }
+    const sheen = ctx.createLinearGradient(0, 0, 0, height);
+    sheen.addColorStop(0, "rgba(255,255,255,0.45)");
+    sheen.addColorStop(0.5, "rgba(255,255,255,0)");
+    sheen.addColorStop(1, "rgba(58,72,94,0.16)");
+    ctx.fillStyle = sheen;
+    ctx.fillRect(0, 0, width, height);
+
+    // Double trim line along the top and bottom hems.
+    ctx.strokeStyle = "rgba(164,28,36,0.85)";
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(notch + 20, 20);
+    ctx.lineTo(width - 14, 20);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(notch + 20, height - 20);
+    ctx.lineTo(width - 14, height - 20);
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(214,164,84,0.9)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(notch + 34, 34);
+    ctx.lineTo(width - 26, 34);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(notch + 34, height - 34);
+    ctx.lineTo(width - 26, height - 34);
+    ctx.stroke();
+
+    // Bold festive italic serif message.
+    const message = "Merry Christmas";
+    let fontSize = 142;
+    while (fontSize > 40) {
+      ctx.font = `italic 700 ${fontSize}px Georgia, "Times New Roman", serif`;
+      if (ctx.measureText(message).width <= 770) break;
+      fontSize -= 2;
+    }
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgba(74,10,14,0.28)";
+    ctx.fillText(message, 572, height / 2 + 9);
+    ctx.fillStyle = "#a31c24";
+    ctx.fillText(message, 568, height / 2 + 4);
+    ctx.fillStyle = "rgba(255,255,255,0.2)";
+    ctx.fillText(message, 567, height / 2 + 2);
+
+    // Holly sprigs tucked into two corners.
+    const holly = (x: number, y: number, flip: number) => {
+      const leaf = (angle: number, len: number) => {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(angle * flip);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(len * 0.5, -len * 0.34, len, 0);
+        ctx.quadraticCurveTo(len * 0.5, len * 0.34, 0, 0);
+        ctx.fillStyle = "#2f6b48";
+        ctx.fill();
+        ctx.restore();
+      };
+      leaf(-0.65, 40);
+      leaf(0.35, 40);
+      for (const [bx, by] of [
+        [7, 7],
+        [17, 3],
+        [12, 15],
+      ]) {
+        ctx.beginPath();
+        ctx.arc(x + bx * flip, y + by, 6.2, 0, Math.PI * 2);
+        ctx.fillStyle = "#bf2630";
+        ctx.fill();
+      }
+    };
+    holly(152, 54, 1);
+    holly(888, 204, -1);
+
+    ctx.restore();
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return texture;
+}
+
+function makeTrainNumberBoardTexture() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 144;
+  const ctx = canvas.getContext("2d");
+
+  if (ctx) {
+    ctx.fillStyle = "#0a0e15";
+    ctx.fillRect(0, 0, 512, 144);
+    const sheen = ctx.createLinearGradient(0, 0, 0, 144);
+    sheen.addColorStop(0, "rgba(150,172,204,0.22)");
+    sheen.addColorStop(0.45, "rgba(0,0,0,0)");
+    sheen.addColorStop(1, "rgba(0,0,0,0.34)");
+    ctx.fillStyle = sheen;
+    ctx.fillRect(0, 0, 512, 144);
+    ctx.strokeStyle = "#97a2b3";
+    ctx.lineWidth = 9;
+    ctx.strokeRect(7, 7, 498, 130);
+    ctx.font = '700 106px "Helvetica Neue", Arial, sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#f8f2e4";
+    ctx.fillText("3810", 256, 80);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return texture;
+}
+
+/**
+ * Floating winter train in the far background: a snow-dusted red CP-style cab
+ * unit pulling seven red Bernina coaches, with a "Merry Christmas" swallowtail
+ * banner towed from the tail. Built from extruded, beveled profiles and small
+ * modeled details, then folded into a handful of merged vertex-coloured
+ * meshes. Isolated on ARCTIC_LAYER so the floor mirror pass skips it entirely.
+ */
+function buildArcticTrain(): {
+  root: THREE.Group;
+  train: THREE.Group;
+  materials: THREE.Material[];
+  banner: THREE.Mesh;
+  bannerBaseY: number;
+  front: number;
+  back: number;
+} {
+  const root = new THREE.Group();
+  root.position.set(0, 0, -46);
+  const train = new THREE.Group();
+
+  // Palette: CP "Action Red" locomotive + Bernina-red passenger cars.
+  const red = propMaterial("#d93a30", { roughness: 0.42, metalness: 0.14 });
+  const redBright = propMaterial("#e94c3d", { roughness: 0.38, metalness: 0.14 });
+  const redDark = propMaterial("#a4242a", { roughness: 0.5, metalness: 0.14 });
+  const cream = propMaterial("#f2ecdf", { roughness: 0.6, metalness: 0.04 });
+  const stripeBlue = propMaterial("#2b73cf", { roughness: 0.38, metalness: 0.2 });
+  const stripeYellow = propMaterial("#f2c14e", {
+    roughness: 0.42,
+    metalness: 0.22,
+  });
+  const roofGrey = propMaterial("#c4ced9", { roughness: 0.48, metalness: 0.24 });
+  const snow = propMaterial("#f4f9ff", { roughness: 0.96, metalness: 0 });
+  const ice = propMaterial("#d7edff", { roughness: 0.16, metalness: 0.2 });
+  const chassis = propMaterial("#121a26", { roughness: 0.62, metalness: 0.4 });
+  const wheelDark = propMaterial("#0c121b", { roughness: 0.52, metalness: 0.46 });
+  const steel = propMaterial("#b9c7d8", { roughness: 0.25, metalness: 0.86 });
+  const rimSteel = propMaterial("#8c9eb5", { roughness: 0.3, metalness: 0.82 });
+  const darkSteel = propMaterial("#4d5c70", { roughness: 0.36, metalness: 0.74 });
+  const brass = propMaterial("#d8a359", { roughness: 0.3, metalness: 0.74 });
+  const glassDark = propMaterial("#12304a", { roughness: 0.14, metalness: 0.42 });
+  const windowAmber = propMaterial("#ffd18a", {
+    roughness: 0.4,
+    metalness: 0.02,
+    emissive: new THREE.Color("#ff9c2b"),
+    emissiveIntensity: 1.4,
+  });
+  const windowHot = propMaterial("#fff3d6", {
+    roughness: 0.32,
+    metalness: 0.02,
+    emissive: new THREE.Color("#ffd584"),
+    emissiveIntensity: 2.7,
+  });
+  const lampWarm = propMaterial("#fff7e6", {
+    roughness: 0.2,
+    metalness: 0.02,
+    emissive: new THREE.Color("#ffe3a6"),
+    emissiveIntensity: 3.4,
+  });
+  const lampRed = propMaterial("#ff6b55", {
+    roughness: 0.3,
+    metalness: 0.05,
+    emissive: new THREE.Color("#ff3a28"),
+    emissiveIntensity: 2.4,
+  });
+
+  const put = (
+    geometry: THREE.BufferGeometry,
+    material: THREE.Material,
+    x: number,
+    y: number,
+    z: number,
+    rotation?: [number, number, number],
+  ) => {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(x, y, z);
+    if (rotation) mesh.rotation.set(...rotation);
+    train.add(mesh);
+    return mesh;
+  };
+
+  /** Flat graphic panel on the side of a body; `depth` is its |z| offset. */
+  const sideShape = (
+    shape: THREE.Shape,
+    material: THREE.Material,
+    x: number,
+    y: number,
+    side: number,
+    depth: number,
+  ) => {
+    const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shape, 8), material);
+    mesh.position.set(x, y, side * depth);
+    mesh.rotation.y = side > 0 ? 0 : Math.PI;
+    train.add(mesh);
+    return mesh;
+  };
+
+  const rod = (
+    from: [number, number, number],
+    to: [number, number, number],
+    radius: number,
+    material: THREE.Material,
+  ) => {
+    const a = new THREE.Vector3(...from);
+    const b = new THREE.Vector3(...to);
+    const direction = b.clone().sub(a);
+    const mesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(radius, radius, direction.length(), 6),
+      material,
+    );
+    mesh.position.copy(a).add(b).multiplyScalar(0.5);
+    mesh.quaternion.setFromUnitVectors(
+      new THREE.Vector3(0, 1, 0),
+      direction.normalize(),
+    );
+    train.add(mesh);
+  };
+
+  const snowBlob = (
+    x: number,
+    y: number,
+    z: number,
+    rx: number,
+    ry: number,
+    rz: number,
+  ) => {
+    const mesh = put(new THREE.SphereGeometry(1, 12, 8), snow, x, y, z);
+    mesh.scale.set(rx, ry, rz);
+  };
+
+  const icicle = (x: number, y: number, z: number, length: number) => {
+    put(
+      new THREE.ConeGeometry(0.042, length, 5),
+      ice,
+      x,
+      y - length * 0.5,
+      z,
+      [0, 0, Math.PI],
+    );
+  };
+
+  // ---- Running gear ------------------------------------------------------
+  const TRACK = 0.62;
+
+  const wheel = (x: number, radius: number) => {
+    for (const side of [-1, 1]) {
+      const z = side * TRACK;
+      put(
+        new THREE.CylinderGeometry(radius, radius, 0.16, 18),
+        wheelDark,
+        x,
+        radius,
+        z,
+        [Math.PI / 2, 0, 0],
+      );
+      // Polished tyre rim and hub on the outer face.
+      put(
+        new THREE.TorusGeometry(radius - 0.032, 0.038, 6, 22),
+        rimSteel,
+        x,
+        radius,
+        z + side * 0.085,
+      );
+      put(
+        new THREE.CylinderGeometry(radius * 0.34, radius * 0.34, 0.08, 14),
+        steel,
+        x,
+        radius,
+        z + side * 0.095,
+        [Math.PI / 2, 0, 0],
+      );
+      put(
+        new THREE.CylinderGeometry(radius * 0.17, radius * 0.17, 0.06, 10),
+        red,
+        x,
+        radius,
+        z + side * 0.14,
+        [Math.PI / 2, 0, 0],
+      );
+    }
+  };
+
+  const bogie = (
+    cx: number,
+    wheelRadius: number,
+    wheelbase: number,
+    springs: number[],
+  ) => {
+    for (const dx of [-wheelbase, wheelbase]) wheel(cx + dx, wheelRadius);
+    for (const side of [-1, 1]) {
+      const z = side * (TRACK + 0.15);
+      // Side frame bar riding above the axle line.
+      put(
+        trainExtrudeZ(
+          trainRoundedRect(1.36, 0.2, 0.08, cx, 0.52),
+          0.12,
+          0.02,
+          2,
+          6,
+        ),
+        chassis,
+        0,
+        0,
+        z,
+      );
+      for (const dx of [-wheelbase, wheelbase]) {
+        // Journal box + axle end cap.
+        put(
+          new THREE.CylinderGeometry(0.105, 0.105, 0.1, 12),
+          darkSteel,
+          cx + dx,
+          0.52,
+          z + side * 0.055,
+          [Math.PI / 2, 0, 0],
+        );
+        put(
+          new THREE.CylinderGeometry(0.05, 0.05, 0.06, 10),
+          steel,
+          cx + dx,
+          0.52,
+          z + side * 0.115,
+          [Math.PI / 2, 0, 0],
+        );
+      }
+      // Coil springs tucked under the frame.
+      for (const dx of springs) {
+        put(
+          new THREE.CylinderGeometry(0.066, 0.066, 0.18, 10),
+          steel,
+          cx + dx,
+          0.37,
+          z,
+        );
+        for (const sy of [0.37, 0.43]) {
+          put(
+            new THREE.TorusGeometry(0.07, 0.018, 5, 12),
+            darkSteel,
+            cx + dx,
+            sy,
+            z,
+          );
+        }
+      }
+    }
+  };
+
+  // ---- Passenger coaches (Bernina-style, 7 cars) -------------------------
+  const COACH_LENGTH = 3.4;
+  const COACH_HALF = COACH_LENGTH / 2;
+  const COACH_COUNT = 7;
+  const COACH_PITCH = COACH_LENGTH + 0.22;
+  /** Flat side plane of every extruded body; details sit just outside it. */
+  const BODY_SIDE = 0.72;
+  const DETAIL_Z = BODY_SIDE + 0.015;
+  const coachCenters = Array.from(
+    { length: COACH_COUNT },
+    (_, index) => 1.12 - index * COACH_PITCH,
+  );
+
+  const addCoach = (cx: number, index: number) => {
+    const bodyBottom = 0.58;
+    const bodyTop = 2.36;
+    put(
+      trainExtrudeZ(
+        trainRoundedRect(
+          COACH_LENGTH,
+          bodyTop - bodyBottom,
+          0.17,
+          cx,
+          (bodyBottom + bodyTop) / 2,
+        ),
+        1.44,
+        0.09,
+        3,
+        8,
+      ),
+      index % 2 === 0 ? red : redBright,
+      0,
+      0,
+      0,
+    );
+
+    // Arched light-grey roof under a thick snow blanket.
+    put(
+      trainExtrudeX(
+        trainArchShape(1.64, 2.32, 2.72, 0.12),
+        COACH_LENGTH + 0.02,
+        0.05,
+        3,
+        12,
+      ),
+      roofGrey,
+      cx,
+      0,
+      0,
+    );
+    put(
+      trainExtrudeX(
+        trainArchShape(1.68, 2.3, 2.87, 0.08),
+        COACH_LENGTH - 0.46,
+        0.07,
+        4,
+        12,
+      ),
+      snow,
+      cx,
+      0,
+      0,
+    );
+    snowBlob(cx - 0.98, 2.86, 0.04, 0.42, 0.17, 0.58);
+    snowBlob(cx - 0.3, 2.9, -0.05, 0.36, 0.15, 0.5);
+    snowBlob(cx + 0.42, 2.87, 0.06, 0.44, 0.18, 0.6);
+    snowBlob(cx + 1.04, 2.84, -0.03, 0.38, 0.16, 0.55);
+    snowBlob(cx - 1.52, 2.58, 0.0, 0.2, 0.17, 0.66);
+    snowBlob(cx + 1.52, 2.58, 0.0, 0.2, 0.17, 0.66);
+    for (const side of [-1, 1]) {
+      snowBlob(cx - 0.55, 2.56, side * 0.66, 0.34, 0.15, 0.22);
+      snowBlob(cx + 0.55, 2.54, side * 0.66, 0.3, 0.14, 0.2);
+      const icicleXs = [-1.44, -1.06, -0.66, -0.22, 0.2, 0.62, 1.02, 1.42];
+      const icicleLens = [0.17, 0.24, 0.13, 0.27, 0.16, 0.22, 0.12, 0.2];
+      icicleXs.forEach((dx, i) => {
+        icicle(
+          cx + dx,
+          2.31,
+          side * 0.88,
+          icicleLens[(i + (side > 0 ? 0 : 3)) % icicleLens.length],
+        );
+      });
+    }
+
+    // Underframe, slung equipment and bogies.
+    put(
+      trainExtrudeZ(
+        trainRoundedRect(COACH_LENGTH - 0.16, 0.28, 0.08, cx, 0.55),
+        0.98,
+        0.03,
+        2,
+        6,
+      ),
+      chassis,
+      0,
+      0,
+      0,
+    );
+    put(
+      trainExtrudeZ(
+        trainRoundedRect(0.78, 0.28, 0.07, cx - 0.2, 0.36),
+        0.82,
+        0.03,
+        2,
+        6,
+      ),
+      darkSteel,
+      0,
+      0,
+      0,
+    );
+    for (const side of [-1, 1]) {
+      put(
+        new THREE.CylinderGeometry(0.125, 0.125, 0.64, 12),
+        side > 0 ? steel : darkSteel,
+        cx + 0.42,
+        0.36,
+        side * 0.26,
+        [0, 0, Math.PI / 2],
+      );
+    }
+    bogie(cx - 1.12, 0.27, 0.4, [-0.24, 0.24]);
+    bogie(cx + 1.12, 0.27, 0.4, [-0.24, 0.24]);
+
+    // Side panels, doors, panoramic lit windows and snow drip lines.
+    for (const side of [-1, 1]) {
+      // Skirt shadow, cream sill stripe, cantrail stripe.
+      sideShape(
+        trainRoundedRect(COACH_LENGTH - 0.26, 0.09, 0.02, 0, 0.68),
+        redDark,
+        cx,
+        0,
+        side,
+        DETAIL_Z,
+      );
+      sideShape(
+        trainRoundedRect(COACH_LENGTH - 0.2, 0.045, 0.018, 0, 1.44),
+        cream,
+        cx,
+        0,
+        side,
+        DETAIL_Z,
+      );
+      sideShape(
+        trainRoundedRect(COACH_LENGTH - 0.24, 0.04, 0.016, 0, 2.24),
+        roofGrey,
+        cx,
+        0,
+        side,
+        DETAIL_Z,
+      );
+
+      // End doors with lit door windows and handles.
+      for (const end of [-1, 1]) {
+        const dx = end * 1.5;
+        sideShape(
+          trainRoundedRect(0.38, 1.62, 0.09, dx, 1.5),
+          redDark,
+          cx,
+          0,
+          side,
+          DETAIL_Z + 0.004,
+        );
+        sideShape(
+          trainRoundedRect(0.31, 1.55, 0.07, dx, 1.5),
+          redBright,
+          cx,
+          0,
+          side,
+          DETAIL_Z + 0.016,
+        );
+        sideShape(
+          trainRoundedRect(0.2, 0.36, 0.06, dx, 1.95),
+          redDark,
+          cx,
+          0,
+          side,
+          DETAIL_Z + 0.028,
+        );
+        sideShape(
+          trainRoundedRect(0.15, 0.31, 0.045, dx, 1.95),
+          windowAmber,
+          cx,
+          0,
+          side,
+          DETAIL_Z + 0.04,
+        );
+        sideShape(
+          trainRoundedRect(0.09, 0.15, 0.03, dx - 0.015, 2.01),
+          windowHot,
+          cx,
+          0,
+          side,
+          DETAIL_Z + 0.052,
+        );
+        sideShape(
+          trainRoundedRect(0.028, 0.14, 0.014, dx - end * 0.09, 1.56),
+          steel,
+          cx,
+          0,
+          side,
+          DETAIL_Z + 0.052,
+        );
+      }
+
+      // Four big panoramic windows per side, warm and softly layered.
+      for (const dx of [-0.93, -0.31, 0.31, 0.93]) {
+        sideShape(
+          trainRoundedRect(0.585, 0.69, 0.14, dx, 1.84),
+          redDark,
+          cx,
+          0,
+          side,
+          DETAIL_Z + 0.006,
+        );
+        sideShape(
+          trainRoundedRect(0.52, 0.62, 0.105, dx, 1.84),
+          windowAmber,
+          cx,
+          0,
+          side,
+          DETAIL_Z + 0.026,
+        );
+        sideShape(
+          trainRoundedRect(0.33, 0.26, 0.075, dx - 0.045, 1.97),
+          windowHot,
+          cx,
+          0,
+          side,
+          DETAIL_Z + 0.046,
+        );
+        sideShape(
+          trainRoundedRect(0.25, 0.08, 0.035, dx + 0.07, 1.67),
+          windowHot,
+          cx,
+          0,
+          side,
+          DETAIL_Z + 0.046,
+        );
+      }
+    }
+  };
+
+  coachCenters.forEach((cx, index) => addCoach(cx, index));
+
+  // Flexible gangways + couplers bridging the gaps between vehicles.
+  const addGangway = (x: number) => {
+    put(
+      trainExtrudeZ(trainRoundedRect(0.24, 1.5, 0.08, 0, 1.5), 1.02, 0.04, 2, 6),
+      chassis,
+      x,
+      0,
+      0,
+    );
+    for (const dx of [-0.09, 0, 0.09]) {
+      put(new THREE.BoxGeometry(0.045, 1.56, 1.1), darkSteel, x + dx, 1.5, 0);
+    }
+    put(new THREE.BoxGeometry(0.3, 0.12, 0.24), chassis, x, 0.5, 0);
+  };
+  addGangway((3.0 + coachCenters[0] + COACH_HALF) / 2);
+  for (let i = 0; i < coachCenters.length - 1; i += 1) {
+    addGangway((coachCenters[i] + coachCenters[i + 1]) / 2);
+  }
+
+  // ---- Locomotive: red CP-style cab unit --------------------------------
+  const hull = new THREE.Shape();
+  hull.moveTo(3.0, 0.6);
+  hull.lineTo(3.0, 2.58);
+  hull.quadraticCurveTo(3.0, 2.66, 3.12, 2.66);
+  hull.lineTo(6.42, 2.66);
+  hull.bezierCurveTo(7.5, 2.64, 8.48, 2.31, 9.13, 1.82);
+  hull.bezierCurveTo(9.52, 1.52, 9.6, 1.08, 9.22, 0.8);
+  hull.lineTo(8.82, 0.62);
+  hull.lineTo(3.0, 0.6);
+  put(trainExtrudeZ(hull, 1.44, 0.1, 4, 20), red, 0, 0, 0);
+
+  // Raised cab roof and snow-capped hood.
+  put(
+    trainExtrudeX(trainArchShape(1.48, 2.56, 2.98, 0.12), 1.96, 0.05, 3, 12),
+    red,
+    5.96,
+    0,
+    0,
+  );
+  put(
+    trainExtrudeX(trainArchShape(1.56, 2.54, 3.12, 0.1), 1.68, 0.07, 4, 12),
+    snow,
+    6.02,
+    0,
+    0,
+  );
+  snowBlob(5.48, 3.08, 0.05, 0.36, 0.16, 0.52);
+  snowBlob(5.98, 3.12, -0.04, 0.4, 0.17, 0.56);
+  snowBlob(6.5, 3.08, 0.05, 0.38, 0.16, 0.5);
+  // Rounded drifts curling over the ends of the cab-roof cap.
+  snowBlob(5.23, 2.68, 0.02, 0.19, 0.19, 0.62);
+  snowBlob(6.84, 2.68, 0, 0.19, 0.18, 0.58);
+
+  put(
+    trainExtrudeX(trainArchShape(1.62, 2.58, 2.86, 0.1), 1.78, 0.07, 4, 12),
+    snow,
+    3.98,
+    0,
+    0,
+  );
+  snowBlob(3.28, 2.82, 0.04, 0.34, 0.16, 0.56);
+  snowBlob(3.86, 2.87, -0.05, 0.4, 0.17, 0.6);
+  snowBlob(4.46, 2.82, 0.04, 0.36, 0.16, 0.55);
+  // Rounded snow drifts curling over both ends of the hood cap.
+  snowBlob(3.14, 2.68, 0, 0.19, 0.18, 0.62);
+  snowBlob(4.83, 2.68, 0, 0.19, 0.18, 0.62);
+
+  // Exhaust stack, horn cluster and bell emerging from the cab-roof snow.
+  put(new THREE.CylinderGeometry(0.095, 0.125, 0.3, 12), chassis, 4.95, 2.78, 0);
+  put(
+    new THREE.CylinderGeometry(0.13, 0.13, 0.06, 12),
+    darkSteel,
+    4.95,
+    2.93,
+    0,
+  );
+  for (const side of [-1, 1]) {
+    put(
+      new THREE.CylinderGeometry(0.045, 0.085, 0.34, 10),
+      brass,
+      6.66,
+      3.1,
+      side * 0.24,
+      [0, 0, -1.28],
+    );
+  }
+  put(new THREE.CylinderGeometry(0.075, 0.1, 0.16, 12), brass, 6.5, 3.14, 0);
+  put(new THREE.SphereGeometry(0.08, 10, 8), brass, 6.5, 3.22, 0);
+
+  // Frame, fuel tank, air reservoirs and three-axle trucks.
+  put(
+    trainExtrudeZ(trainRoundedRect(7.02, 0.26, 0.09, 6.24, 0.58), 0.98, 0.03, 2, 6),
+    chassis,
+    0,
+    0,
+    0,
+  );
+  put(
+    trainExtrudeZ(trainRoundedRect(1.95, 0.56, 0.17, 6.24, 0.38), 0.84, 0.1, 3, 8),
+    chassis,
+    0,
+    0,
+    0,
+  );
+  for (const side of [-1, 1]) {
+    put(
+      new THREE.CylinderGeometry(0.135, 0.135, 0.9, 14),
+      darkSteel,
+      8.02,
+      0.4,
+      side * 0.38,
+      [0, 0, Math.PI / 2],
+    );
+    for (const bx of [7.72, 8.32]) {
+      put(
+        new THREE.TorusGeometry(0.14, 0.022, 6, 14),
+        steel,
+        bx,
+        0.4,
+        side * 0.38,
+        [0, Math.PI / 2, 0],
+      );
+    }
+  }
+  bogie(4.05, 0.33, 0.48, [-0.36, 0, 0.36]);
+  bogie(8.42, 0.33, 0.48, [-0.36, 0, 0.36]);
+
+  // Snow-capped pilot / snowplow with couplings and air hoses.
+  const plow = new THREE.Shape();
+  plow.moveTo(8.86, 0.64);
+  plow.lineTo(9.96, 0.34);
+  plow.quadraticCurveTo(10.03, 0.24, 9.9, 0.14);
+  plow.lineTo(9.28, 0.07);
+  plow.lineTo(8.86, 0.5);
+  plow.closePath();
+  put(trainExtrudeZ(plow, 1.42, 0.045, 2, 10), chassis, 0, 0, 0);
+  for (const side of [-1, 1]) {
+    put(
+      new THREE.BoxGeometry(0.5, 0.05, 0.025),
+      cream,
+      9.33,
+      0.39,
+      side * 0.765,
+      [0, 0, -0.56],
+    );
+    put(
+      new THREE.BoxGeometry(0.14, 0.06, 0.04),
+      lampWarm,
+      9.66,
+      0.32,
+      side * 0.6,
+      [0, 0, -0.56],
+    );
+  }
+  snowBlob(9.48, 0.52, 0, 0.44, 0.13, 0.6);
+  snowBlob(9.9, 0.41, 0, 0.15, 0.11, 0.5);
+  put(new THREE.BoxGeometry(0.34, 0.13, 0.2), chassis, 10.02, 0.4, 0);
+  put(new THREE.BoxGeometry(0.12, 0.2, 0.3), darkSteel, 10.2, 0.4, 0);
+
+  // Dual sealed-beam headlights low on the nose plus a nose-crest lamp.
+  for (const side of [-1, 1]) {
+    put(
+      new THREE.CylinderGeometry(0.125, 0.145, 0.12, 16),
+      steel,
+      9.4,
+      1.63,
+      side * 0.34,
+      [0, 0, Math.PI / 2],
+    );
+    put(
+      new THREE.CylinderGeometry(0.1, 0.1, 0.05, 16),
+      lampWarm,
+      9.475,
+      1.63,
+      side * 0.34,
+      [0, 0, Math.PI / 2],
+    );
+  }
+  put(
+    new THREE.CylinderGeometry(0.13, 0.16, 0.22, 14),
+    steel,
+    8.03,
+    2.5,
+    0,
+    [0, 0, -1.27],
+  );
+  put(
+    new THREE.CylinderGeometry(0.105, 0.105, 0.05, 14),
+    lampWarm,
+    8.16,
+    2.54,
+    0,
+    [0, 0, -1.27],
+  );
+
+  // Twin cab windshields reclining on the nose slope.
+  for (const side of [-1, 1]) {
+    put(
+      new THREE.BoxGeometry(0.5, 0.035, 0.36),
+      glassDark,
+      7.12,
+      2.7,
+      side * 0.34,
+      [0, 0, -0.14],
+    );
+    put(
+      new THREE.BoxGeometry(0.54, 0.03, 0.4),
+      steel,
+      7.115,
+      2.688,
+      side * 0.34,
+      [0, 0, -0.14],
+    );
+  }
+
+  // Snow drifted along the nose crest, flanking the nose lamp.
+  snowBlob(7.66, 2.56, 0, 0.34, 0.1, 0.68);
+  snowBlob(8.56, 2.29, 0.04, 0.36, 0.09, 0.6);
+  snowBlob(9.14, 1.95, -0.02, 0.2, 0.075, 0.48);
+
+  // Flank details: livery bands, portholes, cab door, windows, snow & rails.
+  const numberBoardTexture = makeTrainNumberBoardTexture();
+  const numberBoardMaterial = new THREE.MeshBasicMaterial({
+    map: numberBoardTexture,
+    toneMapped: false,
+    fog: false,
+  });
+  const numberBoardIconGeometry = (z: number, rotationY: number) => {
+    const geometry = new THREE.PlaneGeometry(0.56, 0.16);
+    geometry.rotateY(rotationY);
+    geometry.translate(6.42, 2.53, z);
+    return geometry;
+  };
+  const numberBoards = mergeGeometries([
+    numberBoardIconGeometry(0.742, 0),
+    numberBoardIconGeometry(-0.742, Math.PI),
+  ]);
+  if (numberBoards) {
+    const mesh = new THREE.Mesh(numberBoards, numberBoardMaterial);
+    train.add(mesh);
+  }
+
+  for (const side of [-1, 1]) {
+    // Blue mid-body band with yellow and cream pin-striping.
+    const blueBand = new THREE.Shape();
+    blueBand.moveTo(3.04, 1.3);
+    blueBand.lineTo(8.82, 1.3);
+    blueBand.lineTo(8.5, 1.6);
+    blueBand.lineTo(3.04, 1.6);
+    blueBand.closePath();
+    put(
+      trainExtrudeZ(blueBand, 0.03, 0.012, 2, 4),
+      stripeBlue,
+      0,
+      0,
+      side * 0.735,
+    );
+    sideShape(
+      trainRoundedRect(5.6, 0.04, 0.015, 5.95, 1.445),
+      stripeYellow,
+      0,
+      0,
+      side,
+      0.772,
+    );
+    sideShape(
+      trainRoundedRect(5.44, 0.04, 0.015, 5.8, 1.635),
+      cream,
+      0,
+      0,
+      side,
+      0.768,
+    );
+    sideShape(
+      trainRoundedRect(5.86, 0.075, 0.02, 5.93, 0.93),
+      cream,
+      0,
+      0,
+      side,
+      DETAIL_Z + 0.008,
+    );
+
+    // Chrome-rimmed portholes along the hood.
+    for (const dx of [3.62, 4.24, 4.86]) {
+      put(
+        new THREE.CylinderGeometry(0.165, 0.165, 0.05, 18),
+        glassDark,
+        dx,
+        1.93,
+        side * 0.735,
+        [Math.PI / 2, 0, 0],
+      );
+      put(new THREE.TorusGeometry(0.18, 0.045, 8, 22), steel, dx, 1.93, side * 0.755);
+      put(
+        new THREE.BoxGeometry(0.11, 0.022, 0.02),
+        glassDark,
+        dx + 0.1,
+        2.02,
+        side * 0.772,
+        [0, 0, -0.7],
+      );
+    }
+
+    // Cab door with seam, grab handle and lit door window.
+    sideShape(
+      trainRoundedRect(0.48, 1.78, 0.09, 5.58, 1.6),
+      redDark,
+      0,
+      0,
+      side,
+      0.733,
+    );
+    sideShape(
+      trainRoundedRect(0.4, 1.7, 0.07, 5.58, 1.6),
+      redBright,
+      0,
+      0,
+      side,
+      0.75,
+    );
+    sideShape(
+      trainRoundedRect(0.3, 0.42, 0.08, 5.58, 2.16),
+      steel,
+      0,
+      0,
+      side,
+      0.768,
+    );
+    sideShape(
+      trainRoundedRect(0.24, 0.36, 0.06, 5.58, 2.16),
+      windowAmber,
+      0,
+      0,
+      side,
+      0.788,
+    );
+    sideShape(
+      trainRoundedRect(0.14, 0.14, 0.04, 5.58, 2.24),
+      windowHot,
+      0,
+      0,
+      side,
+      0.806,
+    );
+    sideShape(
+      trainRoundedRect(0.035, 0.17, 0.016, 5.7, 1.72),
+      steel,
+      0,
+      0,
+      side,
+      0.802,
+    );
+
+    // Twin lit cab windows in bright chrome frames.
+    for (const dx of [6.18, 6.68]) {
+      sideShape(
+        trainRoundedRect(0.47, 0.5, 0.1, dx, 2.17),
+        steel,
+        0,
+        0,
+        side,
+        0.736,
+      );
+      sideShape(
+        trainRoundedRect(0.4, 0.43, 0.08, dx, 2.17),
+        windowAmber,
+        0,
+        0,
+        side,
+        0.756,
+      );
+      sideShape(
+        trainRoundedRect(0.26, 0.18, 0.06, dx - 0.04, 2.27),
+        windowHot,
+        0,
+        0,
+        side,
+        0.776,
+      );
+    }
+
+    // Nose handrails and cab grab irons.
+    for (const [from, to] of [
+      [
+        [6.95, 2.02, side * 0.825],
+        [8.85, 1.86, side * 0.825],
+      ],
+      [
+        [6.95, 1.76, side * 0.825],
+        [8.95, 1.62, side * 0.825],
+      ],
+    ] as Array<[[number, number, number], [number, number, number]]>) {
+      rod(from, to, 0.027, steel);
+    }
+    for (const [px, py] of [
+      [6.96, 2.02],
+      [7.8, 1.96],
+      [8.64, 1.88],
+      [9.03, 1.78],
+    ] as const) {
+      rod([px, py, side * 0.825], [px, py - 0.26, side * 0.79], 0.024, steel);
+    }
+    rod([5.87, 1.16, side * 0.8], [5.87, 1.92, side * 0.8], 0.026, steel);
+    rod([5.68, 1.16, side * 0.8], [5.68, 1.5, side * 0.8], 0.024, steel);
+
+    // Icicles on the hood and cab roof eaves.
+    const hoodIcicles: Array<[number, number]> = [
+      [3.16, 0.2],
+      [3.52, 0.13],
+      [3.9, 0.25],
+      [4.28, 0.14],
+      [4.64, 0.2],
+      [4.92, 0.11],
+    ];
+    hoodIcicles.forEach(([dx, len], i) => {
+      icicle(dx, 2.58, side * 0.85, len * (side > 0 ? 1 : i % 2 === 0 ? 0.8 : 1.1));
+    });
+    const cabIcicles: Array<[number, number]> = [
+      [5.26, 0.14],
+      [5.64, 0.24],
+      [6.02, 0.12],
+      [6.42, 0.22],
+      [6.78, 0.13],
+    ];
+    cabIcicles.forEach(([dx, len], i) => {
+      icicle(dx, 2.54, side * 0.82, len * (side > 0 ? 1 : i % 2 === 0 ? 1.15 : 0.85));
+    });
+
+    // Red marker lamps on the rear corners.
+    put(
+      new THREE.CylinderGeometry(0.075, 0.085, 0.06, 12),
+      darkSteel,
+      2.9,
+      2.02,
+      side * 0.52,
+      [0, 0, Math.PI / 2],
+    );
+    put(
+      new THREE.CylinderGeometry(0.05, 0.05, 0.045, 12),
+      lampRed,
+      2.86,
+      2.02,
+      side * 0.52,
+      [0, 0, Math.PI / 2],
+    );
+  }
+
+  // ---- Towed "Merry Christmas" banner -----------------------------------
+  const tailX = coachCenters[coachCenters.length - 1] - COACH_HALF;
+  const bannerLength = 10.4;
+  const bannerHeight = 2.6;
+  const bannerLeadX = tailX - 1.35;
+  const bannerCenterX = bannerLeadX - bannerLength / 2;
+  const bannerBaseY = 2.78;
+  const bannerGeometry = new THREE.PlaneGeometry(bannerLength, bannerHeight, 30, 4);
+  const bannerPosition = bannerGeometry.attributes.position;
+  for (let i = 0; i < bannerPosition.count; i += 1) {
+    const x = bannerPosition.getX(i);
+    const u = (x + bannerLength / 2) / bannerLength; // 0 trailing, 1 leading
+    const ripple = Math.sin(u * Math.PI * 2.4 + 0.45);
+    bannerPosition.setZ(
+      i,
+      ripple * (0.06 + 0.4 * (1 - u)) + Math.sin(u * 9.5) * 0.03,
+    );
+    bannerPosition.setY(
+      i,
+      bannerPosition.getY(i) - 0.17 * Math.sin(Math.PI * u),
+    );
+  }
+  bannerGeometry.computeVertexNormals();
+  const bannerMaterial = new THREE.MeshBasicMaterial({
+    map: makeTrainBannerTexture(),
+    transparent: true,
+    alphaTest: 0.05,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    toneMapped: false,
+    fog: false,
+  });
+  const banner = new THREE.Mesh(bannerGeometry, bannerMaterial);
+  banner.position.set(bannerCenterX, bannerBaseY, 0);
+  banner.renderOrder = 3;
+  train.add(banner);
+
+  // V-shaped bridle lines from the last carriage to the banner corners.
+  for (const corner of [-1, 1]) {
+    rod(
+      [tailX, 2.02, 0],
+      [bannerLeadX - 0.08, bannerBaseY + corner * bannerHeight * 0.43, 0],
+      0.032,
+      chassis,
+    );
+  }
+
+  // Fold every opaque part into a handful of merged vertex-coloured meshes.
+  // The textured banner and number boards use basic materials, so they stay
+  // separate (one draw call each).
+  mergePropGroup(train);
+
+  train.scale.setScalar(ARCTIC_TRAIN_SCALE);
+  train.position.set(0, 0.86, 0);
+  root.add(train);
+
+  // Clone the merged train's materials so opacity can fade independently of
+  // the shared prop materials used everywhere else in the room. Fog is turned
+  // off so the red livery and snow stay crisp at this distance.
+  const materials: THREE.Material[] = [];
+  root.traverse((object) => {
+    object.layers.set(ARCTIC_LAYER);
+    if (object instanceof THREE.Mesh) {
+      object.castShadow = false;
+      object.receiveShadow = false;
+      const source = object.material;
+      const sourceList = Array.isArray(source) ? source : [source];
+      const clones = sourceList.map((material) => {
+        const clone = material.clone();
+        clone.transparent = true;
+        clone.opacity = 0;
+        if ("fog" in clone) (clone as { fog: boolean }).fog = false;
+        materials.push(clone);
+        return clone;
+      });
+      object.material = Array.isArray(source) ? clones : clones[0];
+    }
+  });
+
+  train.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(train);
+
+  return {
+    root,
+    train,
+    materials,
+    banner,
+    bannerBaseY,
+    front: bounds.max.x,
+    back: bounds.min.x,
+  };
+}
+
+function smoothstep(edge0: number, edge1: number, x: number) {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
 export function createWorld(canvas: HTMLCanvasElement): World {
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -1624,6 +2940,9 @@ export function createWorld(canvas: HTMLCanvasElement): World {
 
   const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 300);
   camera.position.set(0, 15, 30);
+  // The main camera sees the distant arctic backdrop; the mirror camera below
+  // stays on layer 0 so that background isn't rendered twice.
+  camera.layers.enable(ARCTIC_LAYER);
 
   const controls = new OrbitControls(camera, canvas);
   controls.target.copy(BASE_TARGET);
@@ -1695,6 +3014,7 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   // frame). Top-level passes share one render state, so the cache stays warm.
   mirror.onBeforeRender = () => {};
   const mirrorCamera = new THREE.PerspectiveCamera();
+  mirrorCamera.layers.set(0);
   const mirrorWorldPosition = new THREE.Vector3();
   const cameraWorldPosition = new THREE.Vector3();
   const mirrorRotation = new THREE.Matrix4();
@@ -2148,6 +3468,19 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   jukeboxTable.group.rotation.y = JUKEBOX_TABLE.rotation;
   scene.add(jukeboxTable.group);
 
+  // Distant winter train, tied to snow mode. It enters from beyond the frame
+  // once Mainak has landed and loops continuously across the far background.
+  const arctic = buildArcticTrain();
+  scene.add(arctic.root);
+  arctic.root.visible = false;
+  let arcticTrainWanted = false;
+  let arcticTrainOpacity = 0;
+  let arcticTrainX: number | null = null;
+  let arcticTrainParked = false;
+  let arcticTrainTime = 0;
+  const trainViewDir = new THREE.Vector3();
+  const trainViewPoint = new THREE.Vector3();
+
   const characters = new Map<string, CharacterRig>();
   const shadows = new Map<string, THREE.Mesh>();
   const characterGroups: THREE.Group[] = [];
@@ -2343,6 +3676,10 @@ export function createWorld(canvas: HTMLCanvasElement): World {
       christmasTree.light.intensity = on ? 5.5 : 0;
     },
 
+    setArcticTrainVisible(on) {
+      arcticTrainWanted = on;
+    },
+
     update(dt) {
       danceTileTime += dt;
       danceTileMaterial.uniforms.uTime.value = danceTileTime;
@@ -2418,6 +3755,71 @@ export function createWorld(canvas: HTMLCanvasElement): World {
           }
         }
         can.group.position.set(can.x, can.y, can.z);
+      }
+
+      // Distant winter train: enters from beyond the visible edge, crosses the
+      // far background left-to-right, then wraps while fully off-screen and
+      // loops. Opacity eases in after landing / snow-on, eases out when hidden,
+      // and fades around both visible edges (sized from the live camera frustum
+      // so the train never pops in, out, or wraps on screen). Motion freezes
+      // under reduced-motion preferences, with the train parked mid-frame.
+      arcticTrainOpacity = Math.max(
+        0,
+        Math.min(
+          1,
+          arcticTrainOpacity + (arcticTrainWanted ? dt / 1.1 : -dt / 0.8),
+        ),
+      );
+      camera.getWorldDirection(trainViewDir);
+      const trainDepth = Math.max(
+        20,
+        trainViewPoint
+          .set(0, 2.6, arctic.root.position.z)
+          .sub(camera.position)
+          .dot(trainViewDir),
+      );
+      const trainHalfWidth =
+        Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) *
+        trainDepth *
+        camera.aspect;
+      if (arcticTrainX === null) {
+        if (rayReduceMotion) {
+          // Park the whole train centred in the frame, held static.
+          arcticTrainX = -(arctic.front + arctic.back) / 2;
+          arcticTrainParked = true;
+        } else {
+          arcticTrainX = -trainHalfWidth - arctic.front - 6;
+        }
+        arctic.train.position.x = arcticTrainX;
+      }
+      if (!rayReduceMotion) {
+        arcticTrainTime += dt;
+        arctic.banner.rotation.x = Math.sin(arcticTrainTime * 1.7) * 0.045;
+        arctic.banner.rotation.y =
+          Math.sin(arcticTrainTime * 0.85 + 1.2) * 0.075;
+        arctic.banner.position.y =
+          arctic.bannerBaseY + Math.sin(arcticTrainTime * 1.25 + 0.4) * 0.07;
+      }
+      const trainFrontX = arcticTrainX + arctic.front;
+      const trainBackX = arcticTrainX + arctic.back;
+      const trainFadeIn = arcticTrainParked
+        ? 1
+        : smoothstep(-trainHalfWidth - 4, -trainHalfWidth + 20, trainFrontX);
+      const trainFadeOut = arcticTrainParked
+        ? 1
+        : 1 - smoothstep(trainHalfWidth - 18, trainHalfWidth + 8, trainBackX);
+      const arcticOpacity = arcticTrainOpacity * trainFadeIn * trainFadeOut;
+      for (const material of arctic.materials) {
+        material.opacity = arcticOpacity;
+      }
+      arctic.root.visible = arcticOpacity > 0.002;
+
+      if (arctic.root.visible && !rayReduceMotion) {
+        arcticTrainX += ARCTIC_TRAIN_SPEED * dt;
+        if (arcticTrainX > trainHalfWidth - arctic.back + 10) {
+          arcticTrainX = -trainHalfWidth - arctic.front - 10;
+        }
+        arctic.train.position.x = arcticTrainX;
       }
     },
 

@@ -4,6 +4,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type FormEvent,
 } from "react";
 import {
@@ -40,6 +41,12 @@ interface CharacterCreatorProps {
   initial?: OwnChibi;
   onCancel: () => void;
   onSaved: (chibi: OwnChibi, mode: "create" | "edit") => void;
+  /** Origin geometry for the People portal expansion transition. */
+  overlayStyle?: CSSProperties;
+  /** True while the portal is collapsing back to the Chibi Editor icon. */
+  closing?: boolean;
+  /** False when opening from the Your chibi profile (keeps the old instant handoff). */
+  animated?: boolean;
 }
 
 interface SwatchRowProps {
@@ -108,6 +115,9 @@ export default function CharacterCreator({
   initial,
   onCancel,
   onSaved,
+  overlayStyle,
+  closing = false,
+  animated = true,
 }: CharacterCreatorProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const portraitRef = useRef<Portrait | null>(null);
@@ -307,7 +317,14 @@ export default function CharacterCreator({
       role="dialog"
       aria-modal="true"
       aria-label={mode === "create" ? "Create your chibi" : "Edit your chibi"}
-      className="fixed inset-0 z-[950] flex flex-col overflow-y-auto bg-[#070a0f] font-sans text-white"
+      style={animated ? overlayStyle : undefined}
+      className={`${
+        animated
+          ? closing
+            ? "room-app-leave"
+            : "room-app-enter"
+          : ""
+      } fixed inset-0 z-[950] flex flex-col overflow-y-auto bg-[#070a0f] font-sans text-white`.trim()}
     >
       <div
         aria-hidden="true"

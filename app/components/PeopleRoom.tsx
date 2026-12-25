@@ -1,9 +1,12 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { createPortal } from "react-dom";
@@ -63,7 +66,11 @@ import PeopleDock, {
   type PeopleDockItem,
 } from "./PeopleDock";
 import PeopleMusicToggle from "./PeopleMusicToggle";
+import PeopleSnow, { useSnowMode } from "./PeopleSnow";
+import PeopleSnowToggle from "./PeopleSnowToggle";
 import PersonProfile from "./PersonProfile";
+import ThoughtsApp from "./ThoughtsApp";
+import WorkingApp from "./WorkingApp";
 
 const PROJECTED = new THREE.Vector3();
 const NDC = new THREE.Vector2();
@@ -125,6 +132,24 @@ const HOST_POV = {
 };
 
 type EntrancePhase = "suspended" | "falling" | "zooming" | "entered";
+type RoomAppId = "thoughts" | "working";
+
+/** Must match the room-app-leave animation duration in globals.css. */
+const OVERLAY_EXIT_MS = 380;
+
+/** Clip-path origin variables for the icon-to-fullscreen portal transition. */
+function overlayOriginStyle(element: Element | null): CSSProperties | undefined {
+  if (!element) return undefined;
+  const rect = element.getBoundingClientRect();
+  if (rect.width < 1 || rect.height < 1) return undefined;
+  return {
+    "--app-origin-top": `${Math.max(0, Math.round(rect.top))}px`,
+    "--app-origin-right": `${Math.max(0, Math.round(window.innerWidth - rect.right))}px`,
+    "--app-origin-bottom": `${Math.max(0, Math.round(window.innerHeight - rect.bottom))}px`,
+    "--app-origin-left": `${Math.max(0, Math.round(rect.left))}px`,
+    "--app-origin-radius": `${Math.max(12, Math.round(rect.width * 0.27))}px`,
+  } as CSSProperties;
+}
 
 const POV_POS = new THREE.Vector3();
 const POV_TARGET = new THREE.Vector3();
@@ -184,6 +209,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
   const agentsRef = useRef<Agent[]>([]);
   const rigsRef = useRef(new Map<string, CharacterRig>());
   const hoverRef = useRef<string | null>(null);
+  const hoverNameRef = useRef<HTMLDivElement>(null);
   const bubbleRefs = useRef(new Map<string, HTMLDivElement>());
   const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
   const dragRef = useRef<DragState | null>(null);
@@ -210,6 +236,31 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
   const [musicStatus, setMusicStatus] =
     useState<PeopleMusicStatus>("loading");
   const musicControlsRef = useRef<PeopleMusicControls | null>(null);
+  /** Full-screen app opened in-room as a body portal, like the Chibi Editor. */
+  const [activeApp, setActiveApp] = useState<RoomAppId | null>(null);
+  const [appClosing, setAppClosing] = useState(false);
+  const [creatorClosing, setCreatorClosing] = useState(false);
+  const [creatorAnimated, setCreatorAnimated] = useState(true);
+  const [profileClosing, setProfileClosing] = useState(false);
+  const [profileAnimated, setProfileAnimated] = useState(false);
+  const [appOverlayStyle, setAppOverlayStyle] = useState<
+    CSSProperties | undefined
+  >(undefined);
+  const [profileOverlayStyle, setProfileOverlayStyle] = useState<
+    CSSProperties | undefined
+  >(undefined);
+  const activeAppRef = useRef<RoomAppId | null>(null);
+  const appTriggerRef = useRef<HTMLAnchorElement | null>(null);
+  const creatorTriggerRef = useRef<HTMLElement | null>(null);
+  const profileTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const appCloseTimerRef = useRef<number | null>(null);
+  const creatorCloseTimerRef = useRef<number | null>(null);
+  const profileCloseTimerRef = useRef<number | null>(null);
+  const restoreAppFocusRef = useRef(false);
+  const restoreCreatorFocusRef = useRef(false);
+  const restoreProfileFocusRef = useRef(false);
+  /** Unified holiday mode: falling snow and the Christmas tree lights. */
+  const [snowOn, setSnowOn] = useSnowMode();
 
   const [hoverPerson, setHoverPerson] = useState<Person | null>(null);
   const [hoverPlant, setHoverPlant] = useState<number | null>(null);
@@ -219,17 +270,135 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
   const [hoverDanceTile, setHoverDanceTile] = useState(false);
   const plantClickTimesRef = useRef<number[]>([]);
   const vendingReadyAtRef = useRef(0);
-  const christmasLightsRef = useRef(true);
   const musicPlayingRef = useRef(false);
   const danceTileRef = useRef<DanceTileState | null>(null);
   const [heldId, setHeldId] = useState<string | null>(null);
   const [selected, setSelected] = useState<Person | null>(null);
   const [failed, setFailed] = useState(false);
 
+  const closeRoomApp = useCallback(() => {
+    if (appCloseTimerRef.current !== null) return;
+    restoreAppFocusRef.current = true;
+    setAppClosing(true);
+    appCloseTimerRef.current = window.setTimeout(() => {
+      appCloseTimerRef.current = null;
+      activeAppRef.current = null;
+      setActiveApp(null);
+      setAppClosing(false);
+    }, OVERLAY_EXIT_MS);
+  }, []);
+
+  const closeCreator = useCallback(() => {
+    if (!creatorAnimated) {
+      if (creatorCloseTimerRef.current !== null) {
+        window.clearTimeout(creatorCloseTimerRef.current);
+        creatorCloseTimerRef.current = null;
+      }
+      restoreCreatorFocusRef.current = false;
+      setCreatorClosing(false);
+      setCreator(null);
+      return;
+    }
+    if (creatorCloseTimerRef.current !== null) return;
+    restoreCreatorFocusRef.current = true;
+    setCreatorClosing(true);
+    creatorCloseTimerRef.current = window.setTimeout(() => {
+      creatorCloseTimerRef.current = null;
+      setCreator(null);
+      setCreatorClosing(false);
+    }, OVERLAY_EXIT_MS);
+  }, [creatorAnimated]);
+
+  const openProfile = useCallback(
+    (person: Person, trigger?: Element | null, animated = false) => {
+      if (profileCloseTimerRef.current !== null) {
+        window.clearTimeout(profileCloseTimerRef.current);
+        profileCloseTimerRef.current = null;
+      }
+      const target =
+        trigger instanceof HTMLButtonElement ? trigger : null;
+      profileTriggerRef.current = target;
+      restoreProfileFocusRef.current = false;
+      setProfileAnimated(animated);
+      setProfileOverlayStyle(animated ? overlayOriginStyle(target) : undefined);
+      setProfileClosing(false);
+      setSelected(person);
+    },
+    [],
+  );
+
+  const closeProfile = useCallback(() => {
+    if (!profileAnimated) {
+      if (profileCloseTimerRef.current !== null) {
+        window.clearTimeout(profileCloseTimerRef.current);
+        profileCloseTimerRef.current = null;
+      }
+      restoreProfileFocusRef.current = false;
+      setProfileClosing(false);
+      setSelected(null);
+      return;
+    }
+    if (profileCloseTimerRef.current !== null) return;
+    restoreProfileFocusRef.current = true;
+    setProfileClosing(true);
+    profileCloseTimerRef.current = window.setTimeout(() => {
+      profileCloseTimerRef.current = null;
+      setSelected(null);
+      setProfileClosing(false);
+    }, OVERLAY_EXIT_MS);
+  }, [profileAnimated]);
+
   // Mirror music state into a ref so the long-lived 3D frame loop can read it.
   useEffect(() => {
     musicPlayingRef.current = musicPlaying;
   }, [musicPlaying]);
+
+  // Let the animation loop skip all scene work while a portal app covers it.
+  useEffect(() => {
+    activeAppRef.current = activeApp;
+  }, [activeApp]);
+
+  // Clear pending portal exit timers if the room unmounts mid-transition.
+  useEffect(
+    () => () => {
+      if (appCloseTimerRef.current !== null) {
+        window.clearTimeout(appCloseTimerRef.current);
+      }
+      if (creatorCloseTimerRef.current !== null) {
+        window.clearTimeout(creatorCloseTimerRef.current);
+      }
+      if (profileCloseTimerRef.current !== null) {
+        window.clearTimeout(profileCloseTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  // Restore focus only after the closed overlay unmounts and the room is no
+  // longer inert, so the originating icon can actually receive focus.
+  useEffect(() => {
+    if (activeApp !== null || appClosing || !restoreAppFocusRef.current) {
+      return;
+    }
+    restoreAppFocusRef.current = false;
+    appTriggerRef.current?.focus({ preventScroll: true });
+  }, [activeApp, appClosing]);
+
+  useEffect(() => {
+    if (creator !== null || creatorClosing || !restoreCreatorFocusRef.current) {
+      return;
+    }
+    restoreCreatorFocusRef.current = false;
+    creatorTriggerRef.current?.focus({ preventScroll: true });
+  }, [creator, creatorClosing]);
+
+  useEffect(() => {
+    if (selected !== null || profileClosing || !restoreProfileFocusRef.current) {
+      return;
+    }
+    restoreProfileFocusRef.current = false;
+    profileTriggerRef.current?.focus({ preventScroll: true });
+  }, [selected, profileClosing]);
 
   // Build the 3D world, spawn the crowd, and run the loop.
   useEffect(() => {
@@ -395,9 +564,13 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
 
     const frame = (time: number) => {
       raf = requestAnimationFrame(frame);
+      if (activeAppRef.current) {
+        last = 0;
+        return;
+      }
+      if (document.hidden) return;
       const dt = last ? Math.min(0.05, (time - last) / 1000) : 0.016;
       last = time;
-      if (document.hidden) return;
 
       // Advance the entrance: suspended close-up → click-triggered fall →
       // landing zoom-out → normal orbit controls.
@@ -861,6 +1034,35 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -100%)`;
         el.style.opacity = String(Math.max(0, Math.min(1, bubble.ttl / 0.3)));
       }
+
+      // Hovered character name floats above their projected head instead of
+      // sitting in the fixed top-center HUD under the My thoughts tile.
+      const hoverLabelId = hoverRef.current;
+      const hoverLabel = hoverNameRef.current;
+      if (hoverLabelId && hoverLabel) {
+        const hovered = agents.find(
+          (agent) => agent.person.id === hoverLabelId,
+        );
+        if (hovered) {
+          PROJECTED.set(hovered.x, 2.75, hovered.y).project(world.camera);
+          if (PROJECTED.z <= 1) {
+            const rawX = (PROJECTED.x * 0.5 + 0.5) * world.width;
+            const rawY = (-PROJECTED.y * 0.5 + 0.5) * world.height;
+            const halfWidth = hoverLabel.offsetWidth / 2 + 8;
+            const x = Math.max(
+              halfWidth,
+              Math.min(world.width - halfWidth, rawX),
+            );
+            const y = Math.max(56, rawY - 12);
+            hoverLabel.style.transform = `translate(${x}px, ${y}px) translate(-50%, -100%)`;
+            hoverLabel.style.opacity = "1";
+          } else {
+            hoverLabel.style.opacity = "0";
+          }
+        } else {
+          hoverLabel.style.opacity = "0";
+        }
+      }
     };
 
     raf = requestAnimationFrame(frame);
@@ -888,6 +1090,16 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       delete canvas.dataset.christmasLights;
     };
   }, []);
+
+  // Snow mode, the Christmas tree lights and the distant arctic train act as
+  // one holiday toggle. The train only appears once Mainak has landed.
+  useEffect(() => {
+    worldRef.current?.setChristmasLights(snowOn);
+    worldRef.current?.setArcticTrainVisible(snowOn && phase === "entered");
+    if (canvasRef.current) {
+      canvasRef.current.dataset.christmasLights = snowOn ? "1" : "0";
+    }
+  }, [snowOn, phase]);
 
   // Load visitor chibis from the database while the host's entrance plays.
   // They queue up and sprint in from the horizon as soon as he lands (or join
@@ -938,11 +1150,16 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     };
   }, []);
 
-  // Esc closes the chat first, then leaves the space when no profile or
-  // creator is open.
+  // Esc closes an in-room app first, then the chat, then leaves the space
+  // when no profile or creator is open.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || selected || creator) return;
+      if (event.key !== "Escape") return;
+      if (activeAppRef.current) {
+        closeRoomApp();
+        return;
+      }
+      if (selected || creator) return;
       if (chatOpenRef.current) {
         chatOpenRef.current = false;
         setChatOpen(false);
@@ -952,7 +1169,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onExit, selected, creator]);
+  }, [onExit, selected, creator, activeApp, closeRoomApp]);
 
   const handleCreatorSaved = (chibi: OwnChibi, mode: "create" | "edit") => {
     const world = worldRef.current;
@@ -976,8 +1193,8 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         visitorCount + 1 < visitorLimit,
       );
       setMine(chibi);
-      setCreator(null);
-      setSelected(person);
+      closeCreator();
+      openProfile(person);
       return;
     }
 
@@ -997,7 +1214,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       prev.map((p) => (p.id === person.id ? person : p)),
     );
     setMine(chibi);
-    setCreator(null);
+    closeCreator();
     setSelected((prev) => (prev && prev.id === person.id ? person : prev));
     setHoverPerson((prev) => (prev && prev.id === person.id ? person : prev));
   };
@@ -1032,7 +1249,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
 
     setRoster((prev) => prev.filter((p) => p.id !== id));
     setMine(null);
-    setSelected(null);
+    closeProfile();
     setVisitorCount((count) => Math.max(0, count - 1));
     setRegistrationOpen(true);
   };
@@ -1153,14 +1370,9 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     musicControlsRef.current?.togglePlayback();
   };
 
-  /** Toggle the Christmas tree lights on/off. */
+  /** Toggle the winter scene: snow and Christmas tree lights together. */
   const triggerChristmasTree = () => {
-    const next = !christmasLightsRef.current;
-    christmasLightsRef.current = next;
-    worldRef.current?.setChristmasLights(next);
-    if (canvasRef.current) {
-      canvasRef.current.dataset.christmasLights = next ? "1" : "0";
-    }
+    setSnowOn(!snowOn);
   };
 
   /** True when a screen point lands on the lit RGB dance tile. */
@@ -1547,7 +1759,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     }
 
     if (agent && canGrab(agent)) {
-      setSelected(agent.person);
+      openProfile(agent.person);
       return;
     }
     if (!agent) {
@@ -1595,11 +1807,39 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
   // (or a full room) disables the card once that state has loaded.
   const createDisabled = registrationClosed && !mine;
 
-  const handleCreateClick = () => {
+  const openCreator = (
+    mode: "create" | "edit",
+    trigger?: Element | null,
+    animated = mode === "create",
+  ) => {
+    if (creatorCloseTimerRef.current !== null) {
+      window.clearTimeout(creatorCloseTimerRef.current);
+      creatorCloseTimerRef.current = null;
+    }
+    const target = trigger instanceof HTMLElement ? trigger : null;
+    creatorTriggerRef.current = target;
+    restoreCreatorFocusRef.current = false;
+    if (mode === "edit") {
+      // Returning to the Your chibi profile after Edit/Cancel is not a fresh
+      // icon entry, so the profile must reappear without replaying its
+      // expansion animation.
+      setProfileAnimated(false);
+      setProfileClosing(false);
+    }
+    setCreatorAnimated(animated);
+    setAppOverlayStyle(animated ? overlayOriginStyle(target) : undefined);
+    setCreatorClosing(false);
+    setCreator(mode);
+  };
+  const handleCreateClick = (
+    event?: ReactMouseEvent<HTMLButtonElement>,
+  ) => {
     if (mine) {
-      if (ownPerson) setSelected(ownPerson);
+      if (ownPerson) {
+        openProfile(ownPerson, event?.currentTarget ?? null, true);
+      }
     } else if (registrationOpen || !rosterLoaded) {
-      setCreator("create");
+      openCreator("create", event?.currentTarget ?? null);
     }
   };
 
@@ -1613,7 +1853,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         ? "The space is full right now, but you can still read the chat."
         : "Create a chibi to join the room chat.";
   const handleChatCreate = () => {
-    if (canRegisterFromChat) setCreator("create");
+    if (canRegisterFromChat) openCreator("create");
   };
   const handleChatOpenChange = (open: boolean) => {
     chatOpenRef.current = open;
@@ -1626,6 +1866,34 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       chatOpenRef.current = false;
       setChatOpen(false);
     }
+  };
+  /** Open a People app overlay for plain clicks; modifier clicks hit routes. */
+  const handleRoomAppClick = (
+    event: ReactMouseEvent<HTMLAnchorElement>,
+    app: RoomAppId,
+  ) => {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    event.preventDefault();
+    if (appCloseTimerRef.current !== null) {
+      window.clearTimeout(appCloseTimerRef.current);
+      appCloseTimerRef.current = null;
+    }
+    const trigger = event.currentTarget;
+    appTriggerRef.current = trigger;
+    restoreAppFocusRef.current = false;
+    activeAppRef.current = app;
+    setAppOverlayStyle(overlayOriginStyle(trigger));
+    setAppClosing(false);
+    setActiveApp(app);
   };
   // Oval orbit of glass icons around the scene, ordered left to right for
   // the staggered page-flip entrance.
@@ -1648,32 +1916,16 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
                 data-testid="people-home-button"
                 className={orbitIconClass}
               >
-                <span className="people-icon-picture bg-[radial-gradient(circle_at_50%_34%,rgba(255,209,102,0.45),rgba(54,72,120,0.68)_54%,rgba(10,14,28,0.86)_86%)]">
+                <span className="people-icon-picture bg-[#f2f2f2]">
                   <span
                     aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 opacity-25 [background-image:radial-gradient(rgba(255,255,255,0.75)_1px,transparent_1.2px)] [background-size:9px_9px]"
+                    className="absolute inset-0 bg-cover bg-center"
+                    style={{ backgroundImage: "url('/home-icon.jpg')" }}
                   />
                   <span
                     aria-hidden="true"
-                    className="pointer-events-none absolute -top-4 -right-3 size-14 rounded-full bg-[#ffd166]/30 blur-xl"
+                    className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/15 via-transparent to-black/10"
                   />
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -bottom-4 -left-2 size-12 rounded-full bg-[#5cf4ff]/25 blur-xl"
-                  />
-                  <svg
-                    viewBox="0 0 24 24"
-                    aria-hidden="true"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.6"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    className="relative size-9 text-white drop-shadow-[0_2px_5px_rgba(0,0,0,0.45)] md:size-12"
-                  >
-                    <path d="M4 10.7 12 4.3l8 6.4v7.2c0 1.05-.85 1.9-1.9 1.9H5.9c-1.05 0-1.9-.85-1.9-1.9v-7.2Z" />
-                    <path d="M9.7 19.8v-3.9a2.3 2.3 0 0 1 4.6 0v3.9" />
-                  </svg>
                 </span>
               </button>
             ),
@@ -1706,41 +1958,18 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
           aria-label="My thoughts"
           data-testid="people-thoughts-button"
           className={orbitIconClass}
+          onClick={(event) => handleRoomAppClick(event, "thoughts")}
         >
-          <span className="people-icon-picture bg-[radial-gradient(circle_at_50%_38%,rgba(94,234,212,0.38),rgba(76,74,180,0.66)_54%,rgba(12,14,34,0.88)_86%)]">
+          <span className="people-icon-picture bg-black">
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 opacity-25 [background-image:radial-gradient(rgba(255,255,255,0.75)_1px,transparent_1.2px)] [background-size:9px_9px]"
+              className="absolute inset-0 bg-cover bg-center"
+              style={{ backgroundImage: "url('/thoughts-icon.jpg')" }}
             />
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute -top-4 -left-3 size-14 rounded-full bg-[#5eead4]/30 blur-xl"
+              className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/15 via-transparent to-black/25"
             />
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute -right-3 -bottom-4 size-14 rounded-full bg-[#a78bfa]/30 blur-xl"
-            />
-            <svg
-              viewBox="0 0 24 24"
-              aria-hidden="true"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="relative size-9 text-white drop-shadow-[0_2px_5px_rgba(0,0,0,0.45)] md:size-12"
-            >
-              <path
-                d="M7.2 15.9h9.4a3.7 3.7 0 0 0 .8-7.3 5.2 5.2 0 0 0-10-1.1A4.4 4.4 0 0 0 7.2 15.9Z"
-                fill="rgba(255,255,255,0.1)"
-              />
-              <circle cx="9.2" cy="11.6" r="0.95" fill="currentColor" stroke="none" />
-              <circle cx="12.1" cy="11.6" r="0.95" fill="currentColor" stroke="none" />
-              <circle cx="15" cy="11.6" r="0.95" fill="currentColor" stroke="none" />
-              <circle cx="8.6" cy="19.2" r="1.05" fill="currentColor" stroke="none" />
-              <circle cx="5.7" cy="21.1" r="0.65" fill="currentColor" stroke="none" />
-              <path d="m19.7 3.6.55 1.25 1.25.55-1.25.55-.55 1.25-.55-1.25-1.25-.55 1.25-.55Z" fill="#fff3c4" />
-            </svg>
           </span>
         </a>
       ),
@@ -1771,56 +2000,18 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
           aria-label="What I'm working on rn"
           data-testid="people-working-button"
           className={orbitIconClass}
+          onClick={(event) => handleRoomAppClick(event, "working")}
         >
-          <span className="people-icon-picture bg-[radial-gradient(circle_at_50%_36%,rgba(177,132,255,0.42),rgba(24,76,128,0.68)_54%,rgba(8,14,28,0.86)_86%)]">
+          <span className="people-icon-picture bg-[#bfe3f5]">
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 opacity-20 [background-image:linear-gradient(rgba(255,255,255,0.55)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.55)_1px,transparent_1px)] [background-size:12px_12px]"
+              className="absolute inset-0 bg-cover bg-center"
+              style={{ backgroundImage: "url('/working-icon.jpg')" }}
             />
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute -top-4 -left-3 size-14 rounded-full bg-[#5cf4ff]/30 blur-xl"
+              className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/15 via-transparent to-black/20"
             />
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute -right-3 -bottom-4 size-14 rounded-full bg-[#ff67dd]/30 blur-xl"
-            />
-            <svg
-              viewBox="0 0 24 24"
-              aria-hidden="true"
-              className="relative size-10 overflow-visible drop-shadow-[0_2px_6px_rgba(0,0,0,0.45)] md:size-14"
-            >
-              <defs>
-                <linearGradient
-                  id="mdey-working-grad"
-                  x1="4"
-                  y1="4"
-                  x2="20"
-                  y2="20"
-                  gradientUnits="userSpaceOnUse"
-                >
-                  <stop offset="0" stopColor="#5cf4ff" />
-                  <stop offset="0.5" stopColor="#b184ff" />
-                  <stop offset="1" stopColor="#ff67dd" />
-                </linearGradient>
-              </defs>
-              <g
-                fill="none"
-                stroke="url(#mdey-working-grad)"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M8.4 7.8 4.2 12l4.2 4.2" />
-                <path d="M15.6 7.8 19.8 12l-4.2 4.2" />
-                <path d="M13.4 5.2 10.6 18.8" stroke="#ffe76a" strokeWidth="1.7" />
-              </g>
-              <circle cx="19" cy="5.2" r="1.5" fill="#57ff9a" />
-              <path
-                d="m6 4.1.55 1.25 1.25.55-1.25.55L6 7.7l-.55-1.25L4.2 5.9l1.25-.55Z"
-                fill="#fff3c4"
-              />
-            </svg>
           </span>
         </a>
       ),
@@ -1854,6 +2045,8 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
     <div
       className="relative h-full w-full overflow-hidden font-sans"
       data-entrance-phase={phase}
+      inert={activeApp !== null || undefined}
+      aria-hidden={activeApp !== null || undefined}
       style={{
         background:
           "linear-gradient(180deg, #263246 0%, #151e2f 45%, #070b14 100%)",
@@ -1906,13 +2099,15 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         ))}
       </div>
 
+      <PeopleSnow enabled={snowOn} paused={activeApp !== null} />
+
       {failed && (
         <div className="absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-white/70">
           This browser could not start WebGL, so the 3D space cannot be shown.
         </div>
       )}
 
-      {/* Top-right utility controls: Exit + music equalizer toggle. */}
+      {/* Top-right utility controls: Exit, snow mode, music equalizer toggle. */}
       <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-end p-3 sm:p-5">
         <div className="pointer-events-auto flex items-center gap-2">
           {onExit && (
@@ -1942,6 +2137,17 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
               </svg>
             </button>
           )}
+          <span
+            className="inline-flex"
+            onPointerEnter={(event) => {
+              if (event.pointerType !== "touch") chime.playHover();
+            }}
+          >
+            <PeopleSnowToggle
+              enabled={snowOn}
+              onToggle={() => setSnowOn(!snowOn)}
+            />
+          </span>
           <span
             className="inline-flex"
             onPointerEnter={(event) => {
@@ -1981,9 +2187,12 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         </div>
       )}
 
-      {/* Hovered character */}
+      {/* Hovered character name, positioned above the chibi each frame */}
       {hoverPerson && phase === "entered" && (
-        <div className="pointer-events-none absolute top-16 left-1/2 z-20 -translate-x-1/2 rounded-full border border-white/10 bg-black/50 px-3.5 py-1.5 text-xs font-medium text-white backdrop-blur-md sm:top-20">
+        <div
+          ref={hoverNameRef}
+          className="pointer-events-none absolute top-0 left-0 z-20 rounded-full border border-white/10 bg-black/50 px-3.5 py-1.5 text-xs font-medium whitespace-nowrap text-white opacity-0 backdrop-blur-md will-change-transform"
+        >
           {hoverPerson.name}
         </div>
       )}
@@ -2004,8 +2213,15 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         createPortal(
           <PersonProfile
             person={selected}
-            onClose={() => setSelected(null)}
-            onEdit={ownSelected ? () => setCreator("edit") : undefined}
+            overlayStyle={profileOverlayStyle}
+            closing={profileClosing}
+            animated={profileAnimated}
+            onClose={closeProfile}
+            onEdit={
+              ownSelected
+                ? (trigger) => openCreator("edit", trigger, false)
+                : undefined
+            }
             onRemove={ownSelected ? handleRemoveOwn : undefined}
           />,
           document.body,
@@ -2017,9 +2233,31 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
           <CharacterCreator
             mode={creator}
             initial={creator === "edit" ? mine ?? undefined : undefined}
-            onCancel={() => setCreator(null)}
+            overlayStyle={appOverlayStyle}
+            closing={creatorClosing}
+            animated={creatorAnimated}
+            onCancel={closeCreator}
             onSaved={handleCreatorSaved}
           />,
+          document.body,
+        )}
+
+      {activeApp &&
+        typeof document !== "undefined" &&
+        createPortal(
+          activeApp === "thoughts" ? (
+            <ThoughtsApp
+              onClose={closeRoomApp}
+              overlayStyle={appOverlayStyle}
+              closing={appClosing}
+            />
+          ) : (
+            <WorkingApp
+              onClose={closeRoomApp}
+              overlayStyle={appOverlayStyle}
+              closing={appClosing}
+            />
+          ),
           document.body,
         )}
     </div>

@@ -167,20 +167,16 @@ export function PeopleChatLauncher({
       data-open={open}
       className="people-glass-icon block size-[5.5rem] shrink-0 overflow-hidden rounded-[1.625rem] p-0 text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/80 md:size-[8.25rem] md:rounded-[2.25rem]"
     >
-      <span className="people-icon-picture bg-[radial-gradient(circle_at_50%_36%,rgba(92,244,255,0.42),rgba(16,36,74,0.72)_54%,rgba(8,12,24,0.86)_84%)]">
+      <span className="people-icon-picture bg-[#1a0626]">
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 opacity-25 [background-image:radial-gradient(rgba(255,255,255,0.75)_1px,transparent_1.2px)] [background-size:9px_9px]"
+          className="absolute inset-0 bg-cover bg-center"
+          style={{ backgroundImage: "url('/chat-icon.jpg')" }}
         />
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute -top-4 -right-3 size-14 rounded-full bg-[#5cf4ff]/30 blur-xl"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/10 via-transparent to-black/15"
         />
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute -bottom-5 -left-3 size-14 rounded-full bg-[#7a6cff]/30 blur-xl"
-        />
-        <ChatIcon className="relative size-10 text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.5)] md:size-14" />
       </span>
     </button>
   );

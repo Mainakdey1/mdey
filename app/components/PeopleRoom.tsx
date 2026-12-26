@@ -9,6 +9,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import Link from "next/link";
 import { createPortal } from "react-dom";
 import * as THREE from "three";
 import {
@@ -1953,8 +1954,9 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       anchor: ICON_ANCHORS.thoughts,
       className: chatOpen || musicOpen ? "people-orbit-mobile-hidden" : "",
       content: (
-        <a
+        <Link
           href="/thoughts"
+          prefetch={false}
           aria-label="My thoughts"
           data-testid="people-thoughts-button"
           className={orbitIconClass}
@@ -1971,7 +1973,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
               className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/15 via-transparent to-black/25"
             />
           </span>
-        </a>
+        </Link>
       ),
     },
     {
@@ -1995,8 +1997,9 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       anchor: ICON_ANCHORS.working,
       className: chatOpen || musicOpen ? "people-orbit-mobile-hidden" : "",
       content: (
-        <a
+        <Link
           href="/working"
+          prefetch={false}
           aria-label="What I'm working on rn"
           data-testid="people-working-button"
           className={orbitIconClass}
@@ -2013,7 +2016,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
               className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/15 via-transparent to-black/20"
             />
           </span>
-        </a>
+        </Link>
       ),
     },
     {

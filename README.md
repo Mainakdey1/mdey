@@ -38,6 +38,16 @@ npm install
 
    Without `DATABASE_URL`, the People space still shows the host chibi; visitor registration is disabled.
 
+   The Working page's LeetCode activity is fetched from LeetCode's public GraphQL calendar and cached for 15 minutes by default (`LEETCODE_CACHE_SECONDS`, 300–86400). With `DATABASE_URL` set, the raw daily counts and a refresh lease live in the `leetcode_activity_cache` table so only one server instance calls LeetCode per window, with exponential backoff on failures and up to seven days of stale fallback without a database.
+
+   To mark days as done on the RAG + System design tiles, use the separate admin panel at `/admin` (not linked publicly and marked `noindex`). After applying the schema with `npm run db:migrate`, create or reset the admin account from your terminal:
+
+   ```bash
+   npm run admin:set-password -- --email you@example.com
+   ```
+
+   The command prompts for a password (min 12 chars; or pipe it with `--password-stdin`), stores a salted scrypt hash in `admin.users`, and revokes any existing admin sessions. Admin credentials and sessions live in the `admin` schema (`admin.users`, `admin.sessions`); check-ins live in `working_checkins`. The public Working page stays read-only; `/admin` requires signing in. Without `DATABASE_URL`, both the admin panel and check-ins are unavailable and the tiles stay read-only.
+
 ## Development
 
 Start the local development server:

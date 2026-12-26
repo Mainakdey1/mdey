@@ -11,9 +11,11 @@ import {
 } from "react";
 
 /**
- * Official YouTube uploads on a loop. A random track opens the session and
- * when one ends a different random track is picked; the video stays a visible,
- * un-proxied YouTube embed so YouTube serves the ads and counts the views.
+ * Official YouTube uploads. A fresh visit starts on a random track, then
+ * playback follows the playlist queue in order (previous/next wrap around).
+ * An optional persisted repeat toggle loops the current song instead of
+ * advancing when it ends. The video stays a visible, un-proxied YouTube embed
+ * so YouTube serves the ads and counts the views.
  */
 const PLAYLIST = [
   {
@@ -56,16 +58,36 @@ const PLAYLIST = [
     title: "you broke me first",
     artist: "Tate McRae",
   },
+  {
+    id: "qFLhGq0060w",
+    title: "I Feel It Coming",
+    artist: "The Weeknd · Daft Punk",
+  },
 ] as const;
 
-/** Random playlist position, avoiding the track that just played. */
-function randomTrackIndex(exclude = -1) {
-  if (PLAYLIST.length <= 1) return 0;
-  let index = Math.floor(Math.random() * PLAYLIST.length);
-  if (index === exclude) {
-    index = (index + 1 + Math.floor(Math.random() * (PLAYLIST.length - 1))) % PLAYLIST.length;
+/** Random starting track for a fresh visit; the queue runs in order after it. */
+function randomTrackIndex() {
+  return Math.floor(Math.random() * PLAYLIST.length);
+}
+
+/** Persisted "loop this song" preference. */
+const LOOP_STORAGE_KEY = "mdey-music-loop";
+
+function readStoredLoopSong(): boolean {
+  try {
+    if (typeof window === "undefined") return false;
+    return window.localStorage.getItem(LOOP_STORAGE_KEY) === "1";
+  } catch {
+    return false;
   }
-  return index;
+}
+
+function persistLoopSong(on: boolean) {
+  try {
+    window.localStorage.setItem(LOOP_STORAGE_KEY, on ? "1" : "0");
+  } catch {
+    // Storage can be unavailable (private mode); the toggle still works.
+  }
 }
 
 export type PeopleMusicStatus = "loading" | "ready" | "error";
@@ -98,6 +120,7 @@ interface YTPlayer {
   pauseVideo(): void;
   unMute(): void;
   loadVideoById(videoId: string): void;
+  seekTo(seconds: number, allowSeekAhead: boolean): void;
   destroy(): void;
 }
 
@@ -204,6 +227,21 @@ function NextIcon() {
   );
 }
 
+function RepeatIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className="size-4">
+      <path
+        d="M17 3.5 20 6.5l-3 3M20 6.5H8.5A4.5 4.5 0 0 0 4 11v1.5M7 20.5l-3-3 3-3M4 17.5h11.5A4.5 4.5 0 0 0 20 13v-1.5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function PlayIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true" className="size-[18px]">
@@ -285,7 +323,7 @@ function Equalizer({ playing }: { playing: boolean }) {
 /**
  * Dock-hosted YouTube card for the People space. It sits compact in the
  * bottom macOS-style dock over the video: clicking it expands the player card
- * upward and reveals transport controls (previous / play-pause / next).
+ * upward and reveals transport controls (previous / play-pause / next / loop).
  * Playback is driven through YouTube's IFrame API; nothing is proxied or
  * self-hosted.
  */
@@ -300,10 +338,12 @@ const PeopleMusicPlayer = forwardRef<
   const [trackIndex, setTrackIndex] = useState<number>(() => randomTrackIndex());
   const [status, setStatus] = useState<PeopleMusicStatus>("loading");
   const [playing, setPlaying] = useState(false);
+  const [loopSong, setLoopSong] = useState<boolean>(() => readStoredLoopSong());
 
   const mountRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<YTPlayer | null>(null);
   const trackIndexRef = useRef(trackIndex);
+  const loopSongRef = useRef(loopSong);
   const playingRef = useRef(false);
   const wantsPlayRef = useRef(false);
   const expandButtonRef = useRef<HTMLButtonElement>(null);
@@ -391,9 +431,23 @@ const PeopleMusicPlayer = forwardRef<
                 playingRef.current = false;
                 setPlaying(false);
               } else if (state === YT_PLAYER_STATE.ENDED) {
+                if (loopSongRef.current) {
+                  // Repeat one: seek back to the start and keep the song
+                  // playing without changing tracks or flashing paused.
+                  wantsPlayRef.current = true;
+                  try {
+                    event.target.seekTo(0, true);
+                    event.target.playVideo();
+                  } catch {
+                    // Fall back to reloading the same video if seeking fails.
+                    switchTrack(trackIndexRef.current);
+                  }
+                  return;
+                }
+                // Queue order: advance to the next playlist track (wraps).
                 playingRef.current = false;
                 setPlaying(false);
-                switchTrack(randomTrackIndex(trackIndexRef.current));
+                switchTrack(trackIndexRef.current + 1);
               } else if (
                 state === YT_PLAYER_STATE.CUED ||
                 state === YT_PLAYER_STATE.UNSTARTED
@@ -484,6 +538,13 @@ const PeopleMusicPlayer = forwardRef<
     }
   };
 
+  const toggleLoopSong = () => {
+    const next = !loopSongRef.current;
+    loopSongRef.current = next;
+    setLoopSong(next);
+    persistLoopSong(next);
+  };
+
   // Let the room header toggle playback without opening the player card.
   useImperativeHandle(ref, () => ({ togglePlayback }));
 
@@ -500,6 +561,7 @@ const PeopleMusicPlayer = forwardRef<
         aria-label={`Music player: ${track.title} by ${track.artist}`}
         data-expanded={expanded}
         data-playing={playing}
+        data-loop={loopSong ? "on" : "off"}
         data-track-index={trackIndex}
         className={`people-glass-icon pointer-events-auto relative flex flex-col overflow-hidden text-white transition-[width,height] duration-300 ease-out ${
           expanded
@@ -527,6 +589,28 @@ const PeopleMusicPlayer = forwardRef<
               </p>
             </div>
             <Equalizer playing={playing} />
+            <button
+              type="button"
+              onClick={toggleLoopSong}
+              aria-pressed={loopSong}
+              aria-label={loopSong ? "Stop looping this song" : "Loop this song"}
+              title={loopSong ? "Looping this song — click to stop" : "Loop this song"}
+              className={`relative flex size-7 shrink-0 items-center justify-center rounded-full border transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70 ${
+                loopSong
+                  ? "border-[#7ce7ff]/70 bg-[#7ce7ff]/20 text-white shadow-[0_0_12px_rgba(124,231,255,0.3),inset_0_1px_0_rgba(255,255,255,0.35)] hover:border-[#a9efff] hover:bg-[#7ce7ff]/30"
+                  : "border-white/35 bg-white/10 text-white/90 hover:border-white/55 hover:bg-white/25 hover:text-white"
+              }`}
+            >
+              <RepeatIcon />
+              {loopSong && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-0 bottom-0 text-[8px] leading-none font-bold"
+                >
+                  1
+                </span>
+              )}
+            </button>
             <button
               type="button"
               onClick={collapse}

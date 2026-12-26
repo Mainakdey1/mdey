@@ -6,28 +6,44 @@ interface WorkingConsistencyChartProps {
   accentClass: string;
   /** Classes applied to active calendar days. */
   activeCellClass: string;
-  /** Chart heading; defaults to the consistency preview label. */
+  /** Chart heading; defaults to the consistency label. */
   label?: string;
-  /** Small chip beside the heading, e.g. "Preview data" or "Cached · 6h". */
+  /** Small chip beside the heading, e.g. "Editing". */
   badge?: string | null;
+  /** Tiny hint beside the month label; defaults to the week layout hint. */
+  weekHint?: string;
   loading?: boolean;
   error?: boolean;
+  /** Owner mode: in-month days up to today become toggle buttons. */
+  editable?: boolean;
+  /** True while a day toggle is being saved; disables day buttons. */
+  busy?: boolean;
+  /** Date key of the day currently being saved, if any. */
+  pendingDate?: string | null;
+  /** Called with (dateKey, nextActive) when an editable day is clicked. */
+  onToggleDay?: (date: string, nextActive: boolean) => void;
 }
 
 /**
- * Compact monthly calendar chart for a Working tile. Purely presentational:
- * dummy preview data or real cached LeetCode submission calendar data can be
- * passed in without changing the chart.
+ * Compact monthly calendar chart for a Working tile. Renders real check-in or
+ * LeetCode calendars; when `editable`, in-month non-future days are accessible
+ * toggle buttons for the owner.
  */
 export default function WorkingConsistencyChart({
   data,
   accentClass,
   activeCellClass,
   label = "Consistency",
-  badge = "Preview data",
+  badge = null,
+  weekHint = "Mon – Sun",
   loading = false,
   error = false,
+  editable = false,
+  busy = false,
+  pendingDate = null,
+  onToggleDay,
 }: WorkingConsistencyChartProps) {
+  const interactive = editable && Boolean(onToggleDay);
   const summary = data
     ? `${label} chart for ${data.monthLabel}: ${data.activeDays} active days out of ${data.elapsedDays} so far, current streak ${data.currentStreak} days, best streak ${data.longestStreak} days.`
     : `${label} chart is ${loading ? "loading" : "unavailable"}.`;
@@ -65,7 +81,7 @@ export default function WorkingConsistencyChart({
               <p className="text-center text-[11px] leading-relaxed text-white/40">
                 Activity is unavailable right now.
                 <br />
-                Check back after the next cache refresh.
+                Please check back in a moment.
               </p>
             ) : (
               <div
@@ -95,11 +111,11 @@ export default function WorkingConsistencyChart({
                   {data.monthLabel}
                 </span>
                 <span className="hidden text-[9px] text-white/25 min-[390px]:inline">
-                  Mon – Sun
+                  {weekHint}
                 </span>
               </div>
               <div
-                role="img"
+                role={interactive ? "group" : "img"}
                 aria-label={summary}
                 className="grid grid-cols-7 gap-1"
               >
@@ -131,18 +147,58 @@ export default function WorkingConsistencyChart({
                       : typeof day.count === "number"
                         ? "no submissions"
                         : "no check-in";
+                  const cellTone = day.active
+                    ? `border-transparent ${activeCellClass}`
+                    : day.future
+                      ? "border-dashed border-white/[0.07] bg-white/[0.015] text-white/15"
+                      : "border-white/[0.05] bg-white/[0.055] text-white/35";
+
+                  if (interactive && !day.future) {
+                    const isPending = pendingDate === day.date;
+                    const nextAction = day.active ? "unmark" : "mark done";
+                    return (
+                      <button
+                        key={day.date}
+                        type="button"
+                        aria-pressed={day.active}
+                        aria-busy={isPending || undefined}
+                        aria-label={`${day.label} — ${
+                          day.active ? "done" : "not done"
+                        }. ${
+                          busy
+                            ? "Saving…"
+                            : `Click to ${nextAction}.`
+                        }`}
+                        title={`${day.label} · ${
+                          day.active ? "done" : "not done"
+                        } — click to ${nextAction}`}
+                        disabled={busy}
+                        onClick={() => onToggleDay?.(day.date, !day.active)}
+                        className={`relative flex aspect-square cursor-pointer items-center justify-center rounded-[0.45rem] border p-0 text-[10px] font-semibold tabular-nums transition duration-150 hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/80 disabled:cursor-wait disabled:opacity-70 motion-reduce:transition-none ${
+                          day.active
+                            ? cellTone
+                            : "border-white/20 bg-white/[0.04] text-white/55 hover:border-white/50 hover:bg-white/10"
+                        } ${isPending ? "ring-2 ring-white/60" : ""}`}
+                      >
+                        {day.day}
+                        {day.active && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute top-px right-[3px] text-[7px] leading-none font-bold"
+                          >
+                            ✓
+                          </span>
+                        )}
+                      </button>
+                    );
+                  }
+
                   return (
                     <span
                       key={day.date}
                       aria-hidden="true"
                       title={`${day.label} · ${status}`}
-                      className={`flex aspect-square items-center justify-center rounded-[0.45rem] border text-[10px] font-semibold tabular-nums transition-colors duration-200 ${
-                        day.active
-                          ? `border-transparent ${activeCellClass}`
-                          : day.future
-                            ? "border-dashed border-white/[0.07] bg-white/[0.015] text-white/15"
-                            : "border-white/[0.05] bg-white/[0.055] text-white/35"
-                      }`}
+                      className={`flex aspect-square items-center justify-center rounded-[0.45rem] border text-[10px] font-semibold tabular-nums transition-colors duration-200 ${cellTone}`}
                     >
                       {day.day}
                     </span>

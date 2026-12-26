@@ -4,15 +4,19 @@ import {
   LEETCODE_CACHE_SECONDS,
 } from "../../../lib/leetcode";
 
-/** Public, aggressively cached LeetCode monthly submission activity. */
+/** Public, cached LeetCode monthly submission activity (UTC calendar days). */
 export async function GET() {
-  // Always resolve at request time; the route has its own aggressive cache.
+  // Always resolve at request time; the route has its own cache + refresh lease.
   await connection();
   try {
     const payload = await getLeetCodeActivity();
-    const cacheControl = payload.stale
-      ? "public, s-maxage=300, stale-while-revalidate=3600, stale-if-error=604800"
-      : `public, s-maxage=${LEETCODE_CACHE_SECONDS}, stale-while-revalidate=86400, stale-if-error=604800`;
+    // Fresh counts can stay on the CDN for the whole refresh window. Stale
+    // counts (another instance refreshing or LeetCode backing off) revalidate
+    // sooner so the updated snapshot shows up quickly.
+    const maxAge = payload.stale
+      ? Math.min(60, LEETCODE_CACHE_SECONDS)
+      : LEETCODE_CACHE_SECONDS;
+    const cacheControl = `public, s-maxage=${maxAge}, stale-while-revalidate=86400, stale-if-error=604800`;
 
     return NextResponse.json(payload, {
       headers: {
@@ -23,7 +27,13 @@ export async function GET() {
   } catch {
     return NextResponse.json(
       { error: "LeetCode activity is unavailable right now." },
-      { status: 503, headers: { "Cache-Control": "no-store" } },
+      {
+        status: 503,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(Math.min(300, LEETCODE_CACHE_SECONDS)),
+        },
+      },
     );
   }
 }

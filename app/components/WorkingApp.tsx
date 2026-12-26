@@ -3,12 +3,13 @@
 import Link from "next/link";
 import {
   useEffect,
+  useRef,
   useState,
   type CSSProperties,
 } from "react";
-import {
-  DUMMY_WORKING_CONSISTENCY,
-  type LeetCodeActivityResponse,
+import type {
+  LeetCodeActivityResponse,
+  WorkingCheckinsResponse,
 } from "../lib/working";
 import RoomAppHeader from "./RoomAppHeader";
 import WorkingConsistencyChart from "./WorkingConsistencyChart";
@@ -104,7 +105,8 @@ const LEETCODE_TILE = {
 
 /**
  * Shared What I'm working on rn app body for both the standalone route and
- * People overlay.
+ * People overlay. Public and read-only: owner check-ins are managed from the
+ * separate /admin panel.
  */
 export default function WorkingApp({
   onClose,
@@ -118,37 +120,119 @@ export default function WorkingApp({
   const [leetcodeState, setLeetcodeState] = useState<
     "loading" | "ready" | "error"
   >("loading");
+  const lastLeetcodeAttemptRef = useRef(0);
+  const leetcodeRefreshSecondsRef = useRef(900);
+
+  const [checkins, setCheckins] = useState<WorkingCheckinsResponse | null>(
+    null,
+  );
+  const [checkinsState, setCheckinsState] = useState<
+    "loading" | "ready" | "error"
+  >("loading");
+  const lastCheckinsAttemptRef = useRef(0);
 
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
 
-    fetch("/api/working/leetcode", {
-      cache: "no-store",
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        if (!response.ok) {
-          throw new Error(`LeetCode activity unavailable (${response.status})`);
-        }
-        return (await response.json()) as LeetCodeActivityResponse;
+    const loadLeetcode = () => {
+      lastLeetcodeAttemptRef.current = Date.now();
+      fetch("/api/working/leetcode", {
+        cache: "no-store",
+        signal: controller.signal,
       })
-      .then((payload) => {
-        if (!active) return;
-        setLeetcode(payload);
-        setLeetcodeState("ready");
-      })
-      .catch((error: unknown) => {
-        if (!active) return;
-        if (error instanceof DOMException && error.name === "AbortError") {
-          return;
-        }
-        setLeetcodeState("error");
-      });
+        .then(async (response) => {
+          if (!response.ok) {
+            throw new Error(`LeetCode activity unavailable (${response.status})`);
+          }
+          return (await response.json()) as LeetCodeActivityResponse;
+        })
+        .then((payload) => {
+          if (!active) return;
+          if (Number.isFinite(payload.cacheSeconds) && payload.cacheSeconds > 0) {
+            leetcodeRefreshSecondsRef.current = payload.cacheSeconds;
+          }
+          setLeetcode(payload);
+          setLeetcodeState("ready");
+        })
+        .catch((error: unknown) => {
+          if (!active) return;
+          if (error instanceof DOMException && error.name === "AbortError") {
+            return;
+          }
+          // Keep the last good activity on screen if a background refresh fails.
+          setLeetcodeState((previous) =>
+            previous === "ready" ? previous : "error",
+          );
+        });
+    };
+
+    // Only refetch once the server's freshness window has elapsed, so focusing
+    // the tab repeatedly can't multiply requests to the API or LeetCode.
+    const refreshIfStale = () => {
+      if (document.visibilityState === "hidden") return;
+      const refreshAfterMs = leetcodeRefreshSecondsRef.current * 1000;
+      if (Date.now() - lastLeetcodeAttemptRef.current < refreshAfterMs) return;
+      loadLeetcode();
+    };
+
+    loadLeetcode();
+    window.addEventListener("focus", refreshIfStale);
+    document.addEventListener("visibilitychange", refreshIfStale);
 
     return () => {
       active = false;
       controller.abort();
+      window.removeEventListener("focus", refreshIfStale);
+      document.removeEventListener("visibilitychange", refreshIfStale);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    const loadCheckins = () => {
+      lastCheckinsAttemptRef.current = Date.now();
+      fetch("/api/working/checkins", { cache: "no-store" })
+        .then(async (response) => {
+          if (!response.ok) {
+            throw new Error(`Check-ins unavailable (${response.status})`);
+          }
+          return (await response.json()) as WorkingCheckinsResponse;
+        })
+        .then((payload) => {
+          if (!active) return;
+          setCheckins(payload);
+          setCheckinsState("ready");
+        })
+        .catch((error: unknown) => {
+          if (!active) return;
+          if (error instanceof DOMException && error.name === "AbortError") {
+            return;
+          }
+          console.error("Failed to load Working check-ins:", error);
+          // Keep the last good calendars on screen if a refresh fails.
+          setCheckinsState((previous) =>
+            previous === "ready" ? previous : "error",
+          );
+        });
+    };
+
+    // Check-ins are public and read-only; refresh when a tab regains focus,
+    // throttled so focus/visibility bursts don't multiply database reads.
+    const refreshIfStale = () => {
+      if (document.visibilityState === "hidden") return;
+      if (Date.now() - lastCheckinsAttemptRef.current < 15_000) return;
+      loadCheckins();
+    };
+
+    loadCheckins();
+    window.addEventListener("focus", refreshIfStale);
+    document.addEventListener("visibilitychange", refreshIfStale);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", refreshIfStale);
+      document.removeEventListener("visibilitychange", refreshIfStale);
     };
   }, []);
 
@@ -160,7 +244,7 @@ export default function WorkingApp({
             <span className="absolute inline-flex size-full animate-ping rounded-full bg-[#57ff9a] opacity-60 motion-reduce:hidden" />
             <span className="relative inline-flex size-2 rounded-full bg-[#57ff9a]" />
           </span>
-          Right now · December 2026
+          Right now{checkins ? ` · ${checkins.monthLabel}` : ""}
         </div>
 
         <h1 className="mt-6 text-3xl leading-tight font-semibold tracking-tight text-white sm:text-5xl">
@@ -228,7 +312,14 @@ export default function WorkingApp({
 
             <div className="relative mt-auto pt-5">
               <WorkingConsistencyChart
-                data={DUMMY_WORKING_CONSISTENCY[tile.id]}
+                data={checkins?.tiles?.[tile.id] ?? null}
+                loading={checkinsState === "loading"}
+                error={
+                  !checkins?.tiles &&
+                  (checkinsState === "error" ||
+                    (checkinsState === "ready" &&
+                      checkins?.serviceAvailable === false))
+                }
                 accentClass={tile.accent}
                 activeCellClass={tile.activeCellClass}
               />
@@ -304,6 +395,7 @@ export default function WorkingApp({
               error={leetcodeState === "error"}
               label="LeetCode activity"
               badge={null}
+              weekHint="Mon – Sun · UTC"
               accentClass={LEETCODE_TILE.accent}
               activeCellClass={LEETCODE_TILE.activeCellClass}
             />

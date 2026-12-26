@@ -57,16 +57,24 @@ try {
   for (const statement of statements) {
     await sql.query(statement);
   }
-  const tables = ["visitor_chibis", "chat_messages"];
-  for (const table of tables) {
+  const tables = [
+    { schema: "public", table: "visitor_chibis" },
+    { schema: "public", table: "chat_messages" },
+    { schema: "public", table: "leetcode_activity_cache" },
+    { schema: "public", table: "working_checkins" },
+    { schema: "admin", table: "users" },
+    { schema: "admin", table: "sessions" },
+  ];
+  for (const { schema: tableSchema, table } of tables) {
     const rows = await sql`
       select column_name
       from information_schema.columns
-      where table_name = ${table}
+      where table_schema = ${tableSchema}
+        and table_name = ${table}
       order by ordinal_position
     `;
     console.log(
-      `Migration applied. ${table} columns: ${rows
+      `Migration applied. ${tableSchema}.${table} columns: ${rows
         .map((row) => row.column_name)
         .join(", ")}`,
     );

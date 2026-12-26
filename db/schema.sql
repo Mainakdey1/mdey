@@ -65,3 +65,75 @@ create index if not exists chat_messages_visitor_created_idx
 
 create index if not exists chat_messages_ip_created_idx
   on chat_messages (ip_hash, created_at desc);
+
+-- mdeyOS Working: shared LeetCode activity cache + refresh lease.
+-- Raw daily submission counts are stored here so every server instance serves
+-- the same snapshot, and only the instance that claims next_attempt_at calls
+-- LeetCode. fetched_at is null until the first successful fetch; failures
+-- back off by pushing next_attempt_at forward.
+create table if not exists leetcode_activity_cache (
+  username text primary key,
+  counts jsonb,
+  fetched_at timestamptz,
+  next_attempt_at timestamptz not null default now(),
+  failures integer not null default 0,
+  last_error text
+);
+
+-- mdeyOS Working: owner check-ins for the RAG architectures and Learning System
+-- design tiles. A row means that day is marked done; unmarking deletes the row.
+-- Days use the owner's local date (Asia/Kolkata).
+create table if not exists working_checkins (
+  tile text not null,
+  day date not null,
+  created_at timestamptz not null default now(),
+  primary key (tile, day),
+  constraint working_checkins_tile
+    check (tile in ('rag-architectures', 'system-design'))
+);
+
+create index if not exists working_checkins_day_idx
+  on working_checkins (day);
+
+-- mdeyOS Admin: owner-only admin credentials + server-side sessions.
+-- The CLI (`npm run admin:set-password`) creates/resets admin.users; login
+-- creates admin.sessions. No public signup. Passwords are Node scrypt hashes.
+create schema if not exists admin;
+
+create table if not exists admin.users (
+  id uuid primary key default gen_random_uuid(),
+  email text not null,
+  password_hash text not null,
+  password_updated_at timestamptz not null default now(),
+  failed_attempts integer not null default 0,
+  locked_until timestamptz,
+  last_login_at timestamptz,
+  disabled_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create unique index if not exists admin_users_email_key
+  on admin.users (email);
+
+create table if not exists admin.sessions (
+  id uuid primary key default gen_random_uuid(),
+  admin_id uuid not null references admin.users(id) on delete cascade,
+  token_hash text not null unique,
+  created_at timestamptz not null default now(),
+  last_seen_at timestamptz not null default now(),
+  expires_at timestamptz not null
+);
+
+create index if not exists admin_sessions_admin_idx
+  on admin.sessions (admin_id);
+
+create index if not exists admin_sessions_expires_idx
+  on admin.sessions (expires_at);
+
+-- Attribute check-ins to the admin who last marked them and track updates.
+alter table working_checkins
+  add column if not exists marked_by uuid references admin.users(id) on delete set null;
+
+alter table working_checkins
+  add column if not exists updated_at timestamptz not null default now();

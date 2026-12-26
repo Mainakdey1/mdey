@@ -5,6 +5,7 @@ import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { Relation } from "./people";
 import type { Gender } from "./room/look";
+import { WORKING_TILE_IDS, type WorkingTileId } from "./working";
 import {
   CHAT_COOLDOWN_SECONDS,
   CHAT_IP_PER_TEN_MINUTES,
@@ -250,6 +251,249 @@ export async function insertChatMessage(params: {
     | Omit<ChatMessageRow, "author_exists">
     | undefined;
   return row ? { ...row, author_exists: true } : null;
+}
+
+/* ------------------------------ LeetCode cache ---------------------------- */
+
+export interface LeetCodeCacheRow {
+  /** Stored `{ "YYYY-MM-DD": count }` map, or null before the first fetch. */
+  counts: unknown;
+  /** Epoch ms of the last successful fetch, or null. */
+  fetchedAtMs: number | null;
+  /** Epoch ms before which no instance may call LeetCode. */
+  nextAttemptAtMs: number;
+  failures: number;
+  lastError: string | null;
+}
+
+interface LeetCodeCacheQueryRow {
+  counts: unknown;
+  fetched_at_ms: number | null;
+  next_attempt_at_ms: number;
+  failures: number;
+  last_error: string | null;
+}
+
+export interface LeetCodeCacheClaim {
+  /** True only for the caller that won the refresh lease. */
+  claimed: boolean;
+  /** The claimed row, or the existing row when another caller holds the lease. */
+  row: LeetCodeCacheRow | null;
+}
+
+interface LeetCodeCacheClaimQueryRow extends LeetCodeCacheQueryRow {
+  claimed: boolean;
+}
+
+function toLeetCodeCacheRow(row: LeetCodeCacheQueryRow): LeetCodeCacheRow {
+  return {
+    counts: row.counts,
+    fetchedAtMs:
+      row.fetched_at_ms === null ? null : Number(row.fetched_at_ms),
+    nextAttemptAtMs: Number(row.next_attempt_at_ms),
+    failures: Number(row.failures) || 0,
+    lastError: row.last_error,
+  };
+}
+
+const LEETCODE_CACHE_COLUMNS = `
+  counts, failures, last_error,
+  (extract(epoch from fetched_at) * 1000)::float8 as fetched_at_ms,
+  (extract(epoch from next_attempt_at) * 1000)::float8 as next_attempt_at_ms
+`;
+
+/** Latest stored LeetCode counts + refresh schedule for `username`. */
+export async function readLeetCodeCacheRow(
+  username: string,
+): Promise<LeetCodeCacheRow | null> {
+  const sql = getSql();
+  if (!sql) return null;
+  const rows = await sql.query(
+    `select ${LEETCODE_CACHE_COLUMNS}
+     from leetcode_activity_cache
+     where username = $1
+     limit 1`,
+    [username],
+  );
+  const row = rows[0] as LeetCodeCacheQueryRow | undefined;
+  return row ? toLeetCodeCacheRow(row) : null;
+}
+
+/**
+ * Atomically claim the next LeetCode refresh and return the stored row in the
+ * same round trip. The statement inserts the row on first use, or extends the
+ * lease only when the previous one has elapsed. When it cannot claim, it also
+ * returns the existing row (if any) so a cold instance can serve the shared
+ * snapshot without a second query. `row` is null only if the lease is held and
+ * the row is not yet visible (a concurrent first insert); callers then re-read.
+ */
+export async function claimLeetCodeRefresh(
+  username: string,
+  leaseMs: number,
+): Promise<LeetCodeCacheClaim | null> {
+  const sql = getSql();
+  if (!sql) return null;
+  const leaseSeconds = leaseMs / 1000;
+  const rows = await sql`
+    with claim as (
+      insert into leetcode_activity_cache (username, next_attempt_at)
+      values (${username}, now() + make_interval(secs => ${leaseSeconds}))
+      on conflict (username) do update
+        set next_attempt_at =
+          now() + make_interval(secs => ${leaseSeconds})
+        where leetcode_activity_cache.next_attempt_at <= now()
+      returning username, counts, failures, last_error, fetched_at,
+        next_attempt_at
+    )
+    select true as claimed, counts, failures, last_error,
+      (extract(epoch from fetched_at) * 1000)::float8 as fetched_at_ms,
+      (extract(epoch from next_attempt_at) * 1000)::float8
+        as next_attempt_at_ms
+    from claim
+    union all
+    select false as claimed, counts, failures, last_error,
+      (extract(epoch from fetched_at) * 1000)::float8 as fetched_at_ms,
+      (extract(epoch from next_attempt_at) * 1000)::float8
+        as next_attempt_at_ms
+    from leetcode_activity_cache
+    where username = ${username}
+      and not exists (select 1 from claim)
+    limit 1
+  `;
+  const row = rows[0] as LeetCodeCacheClaimQueryRow | undefined;
+  if (!row) return { claimed: false, row: null };
+  return {
+    claimed: Boolean(row.claimed),
+    row: toLeetCodeCacheRow(row),
+  };
+}
+
+/** Persist a successful fetch and schedule the next refresh window. */
+export async function saveLeetCodeCacheSuccess(
+  username: string,
+  countsJson: string,
+  nextDelayMs: number,
+): Promise<LeetCodeCacheRow | null> {
+  const sql = getSql();
+  if (!sql) return null;
+  const nextSeconds = nextDelayMs / 1000;
+  const rows = await sql`
+    insert into leetcode_activity_cache
+      (username, counts, fetched_at, next_attempt_at, failures, last_error)
+    values
+      (${username}, ${countsJson}::jsonb, now(),
+       now() + make_interval(secs => ${nextSeconds}), 0, null)
+    on conflict (username) do update
+      set counts = excluded.counts,
+          fetched_at = excluded.fetched_at,
+          next_attempt_at = excluded.next_attempt_at,
+          failures = 0,
+          last_error = null
+    returning counts, failures, last_error,
+      (extract(epoch from fetched_at) * 1000)::float8 as fetched_at_ms,
+      (extract(epoch from next_attempt_at) * 1000)::float8 as next_attempt_at_ms
+  `;
+  const row = rows[0] as LeetCodeCacheQueryRow | undefined;
+  return row ? toLeetCodeCacheRow(row) : null;
+}
+
+/**
+ * Record a failed refresh: bump the consecutive failure count and push the
+ * next attempt out by the backoff delay. Stored counts are left untouched.
+ */
+export async function saveLeetCodeCacheFailure(
+  username: string,
+  errorMessage: string,
+  retryDelayMs: number,
+): Promise<LeetCodeCacheRow | null> {
+  const sql = getSql();
+  if (!sql) return null;
+  const retrySeconds = retryDelayMs / 1000;
+  const rows = await sql`
+    update leetcode_activity_cache
+    set failures = failures + 1,
+        last_error = ${errorMessage},
+        next_attempt_at = now() + make_interval(secs => ${retrySeconds})
+    where username = ${username}
+    returning counts, failures, last_error,
+      (extract(epoch from fetched_at) * 1000)::float8 as fetched_at_ms,
+      (extract(epoch from next_attempt_at) * 1000)::float8 as next_attempt_at_ms
+  `;
+  const row = rows[0] as LeetCodeCacheQueryRow | undefined;
+  return row ? toLeetCodeCacheRow(row) : null;
+}
+
+/* --------------------------- Working check-ins --------------------------- */
+
+/** All marked check-in days up to `throughDate`, grouped by tile. */
+export async function listWorkingCheckinDays(
+  throughDate: string,
+): Promise<Record<WorkingTileId, string[]>> {
+  const sql = getSql();
+  const days = Object.fromEntries(
+    WORKING_TILE_IDS.map((tile) => [tile, [] as string[]]),
+  ) as Record<WorkingTileId, string[]>;
+  if (!sql) return days;
+  const rows = await sql`
+    select tile, to_char(day, 'YYYY-MM-DD') as day
+    from working_checkins
+    where day <= ${throughDate}::date
+    order by day asc
+  `;
+  for (const row of rows as unknown as Array<{ tile: string; day: string }>) {
+    if (row.tile === "rag-architectures" || row.tile === "system-design") {
+      days[row.tile].push(row.day);
+    }
+  }
+  return days;
+}
+
+/** Marked check-in days for one tile up to `throughDate`. */
+export async function listWorkingCheckinDaysForTile(
+  tile: WorkingTileId,
+  throughDate: string,
+): Promise<string[]> {
+  const sql = getSql();
+  if (!sql) return [];
+  const rows = await sql`
+    select to_char(day, 'YYYY-MM-DD') as day
+    from working_checkins
+    where tile = ${tile}
+      and day <= ${throughDate}::date
+    order by day asc
+  `;
+  return (rows as unknown as Array<{ day: string }>).map((row) => row.day);
+}
+
+/** Idempotently mark a day done for a tile, attributed to an admin. */
+export async function addWorkingCheckin(
+  tile: WorkingTileId,
+  day: string,
+  markedBy: string,
+): Promise<void> {
+  const sql = getSql();
+  if (!sql) throw new Error("Database is not configured.");
+  await sql`
+    insert into working_checkins (tile, day, marked_by, updated_at)
+    values (${tile}, ${day}::date, ${markedBy}::uuid, now())
+    on conflict (tile, day) do update
+      set marked_by = excluded.marked_by,
+          updated_at = now()
+  `;
+}
+
+/** Idempotently clear the done mark for a day. */
+export async function removeWorkingCheckin(
+  tile: WorkingTileId,
+  day: string,
+): Promise<void> {
+  const sql = getSql();
+  if (!sql) throw new Error("Database is not configured.");
+  await sql`
+    delete from working_checkins
+    where tile = ${tile}
+      and day = ${day}::date
+  `;
 }
 
 /* ----------------------------- browser identity --------------------------- */

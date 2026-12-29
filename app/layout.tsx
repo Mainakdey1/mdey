@@ -1,5 +1,14 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono, Lora, Quicksand } from "next/font/google";
+import {
+  Geist,
+  Geist_Mono,
+  IM_Fell_English,
+  Lora,
+  Pinyon_Script,
+  Quicksand,
+} from "next/font/google";
+import { OnlinePresenceProvider } from "./components/OnlinePresence";
+import { SiteAudioProvider } from "./components/SiteAudio";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -25,6 +34,24 @@ const lora = Lora({
   style: ["normal", "italic"],
   weight: ["400", "500", "600"],
   display: "swap",
+});
+
+// Only used by a few papery details (the People room ledger); not preloaded.
+const pinyonScript = Pinyon_Script({
+  variable: "--font-pinyon",
+  subsets: ["latin"],
+  weight: "400",
+  display: "swap",
+  preload: false,
+});
+
+const imFellEnglish = IM_Fell_English({
+  variable: "--font-imfell",
+  subsets: ["latin"],
+  weight: "400",
+  style: ["normal", "italic"],
+  display: "swap",
+  preload: false,
 });
 
 export const metadata: Metadata = {
@@ -63,7 +90,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} ${quicksand.variable} ${lora.variable} h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} ${quicksand.variable} ${lora.variable} ${pinyonScript.variable} ${imFellEnglish.variable} h-full antialiased`}
       // Browser extensions (Grammarly, ColorZilla, etc.) often inject
       // attributes onto <html>/<body> before React hydrates.
       suppressHydrationWarning
@@ -72,7 +99,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         className="min-h-full flex flex-col"
         suppressHydrationWarning
       >
-        {children}
+        <SiteAudioProvider>
+          <OnlinePresenceProvider>{children}</OnlinePresenceProvider>
+        </SiteAudioProvider>
       </body>
     </html>
   );

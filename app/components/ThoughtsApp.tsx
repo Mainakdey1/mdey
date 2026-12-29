@@ -15,6 +15,7 @@ import {
   getThought,
 } from "../lib/thoughts";
 import RoomAppHeader from "./RoomAppHeader";
+import { AudioSpeakerGlyph, useSiteAudio } from "./SiteAudio";
 import ThoughtsLandscape from "./ThoughtsLandscape";
 import ThoughtsReader from "./ThoughtsReader";
 
@@ -89,6 +90,7 @@ export default function ThoughtsApp({
   initialSlug,
 }: ThoughtsAppProps) {
   const overlay = Boolean(onClose);
+  const siteAudio = useSiteAudio();
   const thoughts = getAllThoughts();
   const initial = initialSlug
     ? (getThought(initialSlug)?.slug ?? null)
@@ -332,9 +334,33 @@ export default function ThoughtsApp({
             <span className="thoughts-brand-mark" aria-hidden="true" />
             Mainak Dey
           </Link>
-          <Link href="/people" className="thoughts-topbar-link">
-            People room <span aria-hidden="true">↗</span>
-          </Link>
+          <div className="thoughts-topbar-actions">
+            {siteAudio.unlocked && (
+              <button
+                type="button"
+                onClick={siteAudio.toggleMute}
+                className="thoughts-topbar-chip"
+                data-muted={siteAudio.muted}
+                data-testid="thoughts-mute-toggle"
+                aria-label={
+                  siteAudio.muted
+                    ? "Unmute audio across the site"
+                    : "Mute audio across the site"
+                }
+                aria-pressed={siteAudio.muted}
+                title={
+                  siteAudio.muted
+                    ? "Site audio muted — click to unmute everything"
+                    : "Mute all site audio (soundtrack, music player, room sounds)"
+                }
+              >
+                <AudioSpeakerGlyph muted={siteAudio.muted} />
+              </button>
+            )}
+            <Link href="/people" className="thoughts-topbar-link">
+              People room <span aria-hidden="true">↗</span>
+            </Link>
+          </div>
         </nav>
       )}
       {view}

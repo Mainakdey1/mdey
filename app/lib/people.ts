@@ -131,16 +131,16 @@ const RESIDENT_CAST: Array<{
   },
   {
     id: "bmtc-conductor",
-    name: "BMTC Bus conductor",
+    name: "BMTC Bus conductor uncle",
     relation: "other",
-    note: "Ticket please! Knows every route across Bengaluru and never misses a stop.",
+    note: "Ticket please! he says and asks which bus stop, while I stammer pronouncing the bus stop names. Kuve.. kuvem...kuvempunagar",
     seed: 31008,
   },
   {
     id: "sharbat-aunty",
     name: "Sharbat Aunty",
     relation: "other",
-    note: "Summer's hero — serving cold drinks and life advice from the corner.",
+    note: "Summer's and my personal hero — serving cold ganna juice and a bright smile guaranteed to make your day.",
     seed: 31009,
   },
   {

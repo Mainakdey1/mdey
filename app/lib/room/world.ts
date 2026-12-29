@@ -1594,6 +1594,12 @@ function buildPlantRow(): {
 const ARCTIC_LAYER = 1;
 const ARCTIC_TRAIN_SPEED = 4.6;
 const ARCTIC_TRAIN_SCALE = 1.15;
+/** Beat after snow mode + landing before the first train pass starts (s). */
+const ARCTIC_TRAIN_START_DELAY = 4;
+/** How far beyond the left frame edge the train's nose starts / wraps back to. */
+const ARCTIC_TRAIN_START_LEAD = 50;
+/** Tail clearance past the right edge before wrapping (fade ends at +8). */
+const ARCTIC_TRAIN_WRAP_CLEARANCE = 12;
 
 /** Rounded rectangle centred on (cx, cy), used for panels and body profiles. */
 function trainRoundedRect(
@@ -1779,8 +1785,8 @@ function makeTrainBannerTexture() {
     ctx.stroke();
 
     // Bold festive italic serif message.
-    const message = "Merry Christmas";
-    let fontSize = 142;
+    const message = "Merry Christmas 2026";
+    let fontSize = 170;
     while (fontSize > 40) {
       ctx.font = `italic 700 ${fontSize}px Georgia, "Times New Roman", serif`;
       if (ctx.measureText(message).width <= 770) break;
@@ -3478,6 +3484,8 @@ export function createWorld(canvas: HTMLCanvasElement): World {
   let arcticTrainX: number | null = null;
   let arcticTrainParked = false;
   let arcticTrainTime = 0;
+  /** Seconds still to wait before a freshly activated train starts its pass. */
+  let arcticTrainDelay = 0;
   const trainViewDir = new THREE.Vector3();
   const trainViewPoint = new THREE.Vector3();
 
@@ -3757,19 +3765,14 @@ export function createWorld(canvas: HTMLCanvasElement): World {
         can.group.position.set(can.x, can.y, can.z);
       }
 
-      // Distant winter train: enters from beyond the visible edge, crosses the
-      // far background left-to-right, then wraps while fully off-screen and
-      // loops. Opacity eases in after landing / snow-on, eases out when hidden,
-      // and fades around both visible edges (sized from the live camera frustum
-      // so the train never pops in, out, or wraps on screen). Motion freezes
-      // under reduced-motion preferences, with the train parked mid-frame.
-      arcticTrainOpacity = Math.max(
-        0,
-        Math.min(
-          1,
-          arcticTrainOpacity + (arcticTrainWanted ? dt / 1.1 : -dt / 0.8),
-        ),
-      );
+      // Distant winter train: waits a short beat after snow mode + landing,
+      // starts well beyond the left edge, crosses the far background
+      // left-to-right, then wraps while fully off-screen and keeps travelling
+      // through the invisible gap so it always comes back around. Opacity
+      // eases in after landing / snow-on, eases out when hidden, and fades
+      // around both visible edges (sized from the live camera frustum so the
+      // train never pops in, out, or wraps on screen). Motion freezes under
+      // reduced-motion preferences, with the train parked mid-frame.
       camera.getWorldDirection(trainViewDir);
       const trainDepth = Math.max(
         20,
@@ -3782,16 +3785,39 @@ export function createWorld(canvas: HTMLCanvasElement): World {
         Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) *
         trainDepth *
         camera.aspect;
-      if (arcticTrainX === null) {
+
+      if (arcticTrainWanted && arcticTrainX === null) {
         if (rayReduceMotion) {
           // Park the whole train centred in the frame, held static.
           arcticTrainX = -(arctic.front + arctic.back) / 2;
           arcticTrainParked = true;
         } else {
-          arcticTrainX = -trainHalfWidth - arctic.front - 6;
+          // Start well beyond the left frame edge for a long runway in.
+          arcticTrainX =
+            -trainHalfWidth - arctic.front - ARCTIC_TRAIN_START_LEAD;
+          arcticTrainParked = false;
         }
+        arcticTrainDelay = ARCTIC_TRAIN_START_DELAY;
+        arcticTrainTime = 0;
         arctic.train.position.x = arcticTrainX;
       }
+      if (arcticTrainWanted && arcticTrainDelay > 0) {
+        arcticTrainDelay = Math.max(0, arcticTrainDelay - dt);
+      }
+
+      // The parked (reduced-motion) train waits out the delay before fading
+      // in; the moving train's delay happens off-screen anyway.
+      const arcticTrainFadeWanted =
+        arcticTrainWanted && (!arcticTrainParked || arcticTrainDelay <= 0);
+      arcticTrainOpacity = Math.max(
+        0,
+        Math.min(
+          1,
+          arcticTrainOpacity +
+            (arcticTrainFadeWanted ? dt / 1.1 : -dt / 0.8),
+        ),
+      );
+
       if (!rayReduceMotion) {
         arcticTrainTime += dt;
         arctic.banner.rotation.x = Math.sin(arcticTrainTime * 1.7) * 0.045;
@@ -3800,26 +3826,56 @@ export function createWorld(canvas: HTMLCanvasElement): World {
         arctic.banner.position.y =
           arctic.bannerBaseY + Math.sin(arcticTrainTime * 1.25 + 0.4) * 0.07;
       }
-      const trainFrontX = arcticTrainX + arctic.front;
-      const trainBackX = arcticTrainX + arctic.back;
-      const trainFadeIn = arcticTrainParked
-        ? 1
-        : smoothstep(-trainHalfWidth - 4, -trainHalfWidth + 20, trainFrontX);
-      const trainFadeOut = arcticTrainParked
-        ? 1
-        : 1 - smoothstep(trainHalfWidth - 18, trainHalfWidth + 8, trainBackX);
-      const arcticOpacity = arcticTrainOpacity * trainFadeIn * trainFadeOut;
-      for (const material of arctic.materials) {
-        material.opacity = arcticOpacity;
-      }
-      arctic.root.visible = arcticOpacity > 0.002;
 
-      if (arctic.root.visible && !rayReduceMotion) {
-        arcticTrainX += ARCTIC_TRAIN_SPEED * dt;
-        if (arcticTrainX > trainHalfWidth - arctic.back + 10) {
-          arcticTrainX = -trainHalfWidth - arctic.front - 10;
+      if (arcticTrainX !== null) {
+        // Advance and wrap independently of visibility: while the train is in
+        // the off-screen gap root.visible is false, and gating movement on it
+        // used to freeze the train just past the right edge before the wrap.
+        const trainPassActive =
+          !arcticTrainParked &&
+          arcticTrainDelay <= 0 &&
+          (arcticTrainWanted || arcticTrainOpacity > 0.002);
+        if (trainPassActive) {
+          arcticTrainX += ARCTIC_TRAIN_SPEED * dt;
+          if (
+            arcticTrainX + arctic.back >
+            trainHalfWidth + ARCTIC_TRAIN_WRAP_CLEARANCE
+          ) {
+            arcticTrainX =
+              -trainHalfWidth - arctic.front - ARCTIC_TRAIN_START_LEAD;
+          }
+          arctic.train.position.x = arcticTrainX;
         }
-        arctic.train.position.x = arcticTrainX;
+
+        const trainFrontX = arcticTrainX + arctic.front;
+        const trainBackX = arcticTrainX + arctic.back;
+        const trainFadeIn = arcticTrainParked
+          ? 1
+          : smoothstep(-trainHalfWidth - 4, -trainHalfWidth + 20, trainFrontX);
+        const trainFadeOut = arcticTrainParked
+          ? 1
+          : 1 - smoothstep(trainHalfWidth - 18, trainHalfWidth + 8, trainBackX);
+        const arcticOpacity =
+          arcticTrainOpacity * trainFadeIn * trainFadeOut;
+        for (const material of arctic.materials) {
+          material.opacity = arcticOpacity;
+        }
+        arctic.root.visible = arcticOpacity > 0.002;
+      } else {
+        arctic.root.visible = false;
+      }
+
+      // Fully hidden after being switched off: reset so the next activation
+      // replays the delayed entry from the far-back starting point.
+      if (!arcticTrainWanted && arcticTrainOpacity <= 0.002) {
+        arcticTrainOpacity = 0;
+        arcticTrainX = null;
+        arcticTrainParked = false;
+        arcticTrainDelay = 0;
+        for (const material of arctic.materials) {
+          material.opacity = 0;
+        }
+        arctic.root.visible = false;
       }
     },
 

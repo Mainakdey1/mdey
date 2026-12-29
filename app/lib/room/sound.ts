@@ -30,6 +30,24 @@ export class ChimePlayer {
   private master: GainNode | null = null;
   private detach: (() => void) | null = null;
   private lastPlay = 0;
+  private muted = false;
+
+  /**
+   * Site-wide mute: silence existing chimes immediately and skip scheduling
+   * new ones. The flag survives dispose() so a later attach starts muted.
+   */
+  setMuted(muted: boolean) {
+    this.muted = muted;
+    const ctx = this.ctx;
+    const master = this.master;
+    if (!ctx || !master) return;
+    try {
+      master.gain.cancelScheduledValues(ctx.currentTime);
+      master.gain.value = muted ? 0 : MASTER_VOLUME;
+    } catch {
+      // The context may already be closed during route transitions.
+    }
+  }
 
   /** Start listening for a gesture that lets the browser play audio. */
   attach() {
@@ -68,6 +86,7 @@ export class ChimePlayer {
 
   /** Two quick notes, one per chibi, whenever a conversation begins. */
   playChat(seedA: number, seedB: number) {
+    if (this.muted) return;
     const ctx = this.ensure();
     if (!ctx || ctx.state !== "running") return;
 
@@ -86,6 +105,7 @@ export class ChimePlayer {
 
   /** Short UI click for hovering any dock or header icon. */
   playHover() {
+    if (this.muted) return;
     const ctx = this.ensure();
     if (!ctx || ctx.state !== "running") return;
     const master = this.master;
@@ -139,7 +159,7 @@ export class ChimePlayer {
     try {
       const ctx = new Ctor();
       const master = ctx.createGain();
-      master.gain.value = MASTER_VOLUME;
+      master.gain.value = this.muted ? 0 : MASTER_VOLUME;
       master.connect(ctx.destination);
       this.ctx = ctx;
       this.master = master;

@@ -8,6 +8,7 @@ import {
   StartGlyph,
   type IconPackId,
 } from "./Icon";
+import { useOnlinePresence } from "./OnlinePresence";
 import Terminal from "./Terminal";
 import Window from "./Window";
 import { AboutApp, ContactApp, ProjectsApp, SettingsApp } from "./apps";
@@ -49,6 +50,7 @@ function clamp(value: number, min: number, max: number) {
 }
 
 export default function Desktop() {
+  const { online, totalVisitors } = useOnlinePresence();
   const [windows, setWindows] = useState<WindowState[]>(INITIAL_WINDOWS);
   const [activeId, setActiveId] = useState<AppId | null>("chat");
   const [startOpen, setStartOpen] = useState(false);
@@ -468,6 +470,37 @@ export default function Desktop() {
             );
           })}
         </nav>
+
+        {online !== null && (
+          <div
+            data-testid="desktop-online-count"
+            title={
+              totalVisitors !== null
+                ? `${online} online now · ${totalVisitors} visitors all time`
+                : "People on the site right now"
+            }
+            className="bevel-thin-in flex h-8 shrink-0 items-center gap-1.5 px-2.5 text-xs tabular-nums"
+          >
+            <span aria-hidden="true" className="relative flex size-2 shrink-0">
+              <span className="absolute inline-flex size-full animate-ping rounded-full bg-[#1f9d55] opacity-60 motion-reduce:hidden" />
+              <span className="relative inline-flex size-2 rounded-full bg-[#1f9d55] shadow-[inset_0_0_0_1px_rgba(0,0,0,0.25)]" />
+            </span>
+            <span>{online}</span>
+            {totalVisitors !== null && (
+              <>
+                <span aria-hidden="true" className="text-black/35">
+                  ·
+                </span>
+                <span>{totalVisitors}</span>
+              </>
+            )}
+            <span className="sr-only">
+              {totalVisitors !== null
+                ? `online now · ${totalVisitors} visitors all time`
+                : "online now"}
+            </span>
+          </div>
+        )}
 
         <div className="bevel-thin-in flex h-8 shrink-0 items-center px-3 text-xs tabular-nums">
           {timeLabel}

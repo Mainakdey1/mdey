@@ -29,6 +29,8 @@ interface PeopleChatProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   roster: Person[];
+  /** Visitors on the public site right now (null until known). */
+  online: number | null;
   mine: OwnChibi | null;
   canRegister: boolean;
   registerHint: string;
@@ -144,22 +146,21 @@ function formatFullTime(iso: string) {
 /** Dock launcher card for room chat. Keeps the compact card size on
  *  desktop and the square glass app tile on small screens. */
 export function PeopleChatLauncher({
-  count,
+  online,
   open,
   onToggle,
 }: {
-  count: number;
+  online: number | null;
   open: boolean;
   onToggle: () => void;
 }) {
+  const onlineLabel = online === null ? "" : `, ${online} online now`;
   return (
     <button
       type="button"
       onClick={onToggle}
       aria-label={
-        open
-          ? `Close room chat, ${count} in the space`
-          : `Open room chat, ${count} in the space`
+        open ? `Close room chat${onlineLabel}` : `Open room chat${onlineLabel}`
       }
       aria-expanded={open}
       aria-controls="people-chat-panel"
@@ -186,6 +187,7 @@ export default function PeopleChat({
   open,
   onOpenChange,
   roster,
+  online,
   mine,
   canRegister,
   registerHint,
@@ -495,7 +497,7 @@ export default function PeopleChat({
                     aria-hidden="true"
                     className="size-1.5 shrink-0 rounded-full bg-emerald-300/90"
                   />
-                  {roster.length} in the space · public
+                  {online ?? "—"} online · public
                 </p>
               </div>
               <button

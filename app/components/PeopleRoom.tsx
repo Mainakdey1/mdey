@@ -27,6 +27,7 @@ import {
   type ArrivalView,
 } from "../lib/room/arrival";
 import { createWorld, type World } from "../lib/room/world";
+import { getAllThoughts } from "../lib/thoughts";
 import {
   CHARACTER_HOLD_HEIGHT,
   CHARACTER_PIVOT_Y,
@@ -66,9 +67,13 @@ import PeopleDock, {
   PEOPLE_DOCK_TILE,
   type PeopleDockItem,
 } from "./PeopleDock";
+import { useOnlinePresence } from "./OnlinePresence";
+import PeopleMuteToggle from "./PeopleMuteToggle";
 import PeopleMusicToggle from "./PeopleMusicToggle";
 import PeopleSnow, { useSnowMode } from "./PeopleSnow";
 import PeopleSnowToggle from "./PeopleSnowToggle";
+import { useSiteAudio } from "./SiteAudio";
+import VisitorScroll from "./VisitorScroll";
 import PersonProfile from "./PersonProfile";
 import ThoughtsApp from "./ThoughtsApp";
 import WorkingApp from "./WorkingApp";
@@ -262,6 +267,14 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
   const restoreProfileFocusRef = useRef(false);
   /** Unified holiday mode: falling snow and the Christmas tree lights. */
   const [snowOn, setSnowOn] = useSnowMode();
+  const {
+    muted: audioMuted,
+    startFromDrop: startBgmFromDrop,
+    toggleMute: toggleSiteMute,
+    prepare: prepareBgm,
+    setPlayerSuppressed: setBgmPlayerSuppressed,
+  } = useSiteAudio();
+  const { online: onlineNow, totalVisitors } = useOnlinePresence();
 
   const [hoverPerson, setHoverPerson] = useState<Person | null>(null);
   const [hoverPlant, setHoverPlant] = useState<number | null>(null);
@@ -353,6 +366,29 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
   useEffect(() => {
     musicPlayingRef.current = musicPlaying;
   }, [musicPlaying]);
+
+  // Preload + randomly pick the People-space soundtrack when the room mounts
+  // so the Mainak drop has it ready to play from the click gesture.
+  useEffect(() => {
+    prepareBgm();
+  }, [prepareBgm]);
+
+  // The background soundtrack yields whenever the YouTube music player plays.
+  useEffect(() => {
+    setBgmPlayerSuppressed(musicPlaying);
+  }, [musicPlaying, setBgmPlayerSuppressed]);
+
+  useEffect(
+    () => () => {
+      setBgmPlayerSuppressed(false);
+    },
+    [setBgmPlayerSuppressed],
+  );
+
+  // The site-wide mute also silences the room's synthesized chimes.
+  useEffect(() => {
+    chime.setMuted(audioMuted);
+  }, [audioMuted]);
 
   // Let the animation loop skip all scene work while a portal app covers it.
   useEffect(() => {
@@ -1749,8 +1785,12 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
 
     const agent = findAgent(pick(event.clientX, event.clientY));
     if (phaseRef.current === "suspended") {
-      // Clicking Mainak in the opening close-up starts his fall.
-      if (agent?.person.host) requestFallRef.current();
+      // Clicking Mainak in the opening close-up starts his fall and unlocks
+      // the People-space soundtrack from the same user gesture.
+      if (agent?.person.host) {
+        startBgmFromDrop();
+        requestFallRef.current();
+      }
       return;
     }
 
@@ -1941,7 +1981,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       className: musicOpen ? "people-orbit-mobile-hidden" : "",
       content: (
         <PeopleChatLauncher
-          count={roster.length}
+          online={onlineNow}
           open={chatOpen}
           onToggle={() => handleChatOpenChange(!chatOpen)}
         />
@@ -2033,6 +2073,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
           ref={musicControlsRef}
           open={musicOpen}
           onOpenChange={handleMusicOpenChange}
+          muted={audioMuted}
           onPlayingChange={setMusicPlaying}
           onStatusChange={setMusicStatus}
         />
@@ -2110,6 +2151,15 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         </div>
       )}
 
+      {/* The Ledger of Wanderers: hidden until Mainak is dropped into the room. */}
+      {phase === "entered" && (
+        <VisitorScroll
+          online={onlineNow}
+          totalVisitors={totalVisitors}
+          notesCount={getAllThoughts().length}
+        />
+      )}
+
       {/* Top-right utility controls: Exit, snow mode, music equalizer toggle. */}
       <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-end p-3 sm:p-5">
         <div className="pointer-events-auto flex items-center gap-2">
@@ -2157,6 +2207,14 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
               if (event.pointerType !== "touch") chime.playHover();
             }}
           >
+            <PeopleMuteToggle muted={audioMuted} onToggle={toggleSiteMute} />
+          </span>
+          <span
+            className="inline-flex"
+            onPointerEnter={(event) => {
+              if (event.pointerType !== "touch") chime.playHover();
+            }}
+          >
             <PeopleMusicToggle
               playing={musicPlaying}
               ready={musicStatus === "ready"}
@@ -2178,7 +2236,10 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
         <div className="pointer-events-none absolute inset-x-0 top-16 z-30 flex justify-center px-4 lg:top-24">
           <button
             type="button"
-            onClick={() => requestFallRef.current()}
+            onClick={() => {
+              startBgmFromDrop();
+              requestFallRef.current();
+            }}
             className="win-open pointer-events-auto flex items-center gap-2.5 rounded-full border border-white/20 bg-black/45 px-4 py-2.5 text-xs font-medium text-white shadow-[0_12px_36px_rgba(0,0,0,0.4)] backdrop-blur-md transition hover:border-white/40 hover:bg-black/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70"
           >
             <span className="relative flex size-2" aria-hidden="true">
@@ -2203,6 +2264,7 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
       <PeopleChat
         open={chatOpen}
         onOpenChange={handleChatOpenChange}
+        online={onlineNow}
         roster={roster}
         mine={mine}
         canRegister={canRegisterFromChat}

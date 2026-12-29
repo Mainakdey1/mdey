@@ -531,3 +531,105 @@ export function visitorCookieOptions() {
     maxAge: VISITOR_COOKIE_MAX_AGE,
   };
 }
+
+/* ----------------------------- live presence ------------------------------ */
+
+/** A visitor counts as "online" if seen within this many seconds. */
+export const PRESENCE_ACTIVE_SECONDS = 45;
+
+export interface PresenceCounts {
+  /** Visitors active in the last PRESENCE_ACTIVE_SECONDS (incl. this one). */
+  online: number;
+  /** Unique browsers that have ever been counted (durable ledger). */
+  totalVisitors: number;
+}
+
+/**
+ * Record a heartbeat, add the browser to the all-time visitors ledger if this
+ * is its first ever beat, and return both counts in one round-trip.
+ *
+ * - `added` returns a row only when the visitor is new; the snapshot count of
+ *   site_visitors doesn't include that in-flight insert, so it's added back.
+ * - `touched` upserts presence; the current visitor is unioned into the
+ *   active count because the counting SELECT reads the pre-upsert snapshot.
+ * - `pruned` drops presence rows older than a day (the visitors ledger is
+ *   never pruned).
+ */
+export async function touchPresence(
+  visitorHash: string,
+): Promise<PresenceCounts> {
+  const sql = getSql();
+  if (!sql) return { online: 0, totalVisitors: 0 };
+  const rows = await sql`
+    with added as (
+      insert into site_visitors (visitor_hash, first_seen_at)
+      values (${visitorHash}, now())
+      on conflict (visitor_hash) do nothing
+      returning 1
+    ),
+    touched as (
+      insert into site_presence (visitor_hash, first_seen_at, last_seen_at)
+      values (${visitorHash}, now(), now())
+      on conflict (visitor_hash) do update
+        set last_seen_at = excluded.last_seen_at
+      returning visitor_hash
+    ),
+    pruned as (
+      delete from site_presence
+      where last_seen_at < now() - interval '1 day'
+      returning 1
+    )
+    select
+      (
+        select count(*)::int
+        from (
+          select visitor_hash
+          from site_presence
+          where last_seen_at > now() - make_interval(secs => ${PRESENCE_ACTIVE_SECONDS})
+          union
+          select visitor_hash from touched
+        ) active
+      ) as online,
+      (
+        (select count(*)::int from site_visitors)
+        + (select count(*)::int from added)
+      ) as total_visitors
+  `;
+  const row = (rows[0] ?? {}) as { online?: number; total_visitors?: number };
+  return {
+    online: Number(row.online ?? 0),
+    totalVisitors: Number(row.total_visitors ?? 0),
+  };
+}
+
+/**
+ * Remove a visitor from the live presence table immediately (tab hidden /
+ * closed / left the public site) and return the remaining online count plus
+ * the all-time visitor total. The leaver stays in the visitors ledger.
+ */
+export async function leavePresence(
+  visitorHash: string,
+): Promise<PresenceCounts> {
+  const sql = getSql();
+  if (!sql) return { online: 0, totalVisitors: 0 };
+  const rows = await sql`
+    with gone as (
+      delete from site_presence
+      where visitor_hash = ${visitorHash}
+      returning 1
+    )
+    select
+      (
+        select count(*)::int
+        from site_presence
+        where last_seen_at > now() - make_interval(secs => ${PRESENCE_ACTIVE_SECONDS})
+          and visitor_hash <> ${visitorHash}
+      ) as online,
+      (select count(*)::int from site_visitors) as total_visitors
+  `;
+  const row = (rows[0] ?? {}) as { online?: number; total_visitors?: number };
+  return {
+    online: Number(row.online ?? 0),
+    totalVisitors: Number(row.total_visitors ?? 0),
+  };
+}

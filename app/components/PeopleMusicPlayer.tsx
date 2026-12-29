@@ -100,6 +100,8 @@ interface PeopleMusicPlayerProps {
   /** Whether the expanded player is open above the dock. */
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Site-wide mute; mutes/unmutes the player without changing playback. */
+  muted?: boolean;
   /** Reports whether the YouTube video is actually playing or paused. */
   onPlayingChange?: (playing: boolean) => void;
   /** Reports whether the player is still loading, ready or unavailable. */
@@ -118,6 +120,7 @@ const YT_PLAYER_STATE = {
 interface YTPlayer {
   playVideo(): void;
   pauseVideo(): void;
+  mute(): void;
   unMute(): void;
   loadVideoById(videoId: string): void;
   seekTo(seconds: number, allowSeekAhead: boolean): void;
@@ -331,7 +334,7 @@ const PeopleMusicPlayer = forwardRef<
   PeopleMusicControls,
   PeopleMusicPlayerProps
 >(function PeopleMusicPlayer(
-  { open, onOpenChange, onPlayingChange, onStatusChange },
+  { open, onOpenChange, muted = false, onPlayingChange, onStatusChange },
   ref,
 ) {
   const expanded = open;
@@ -346,6 +349,7 @@ const PeopleMusicPlayer = forwardRef<
   const loopSongRef = useRef(loopSong);
   const playingRef = useRef(false);
   const wantsPlayRef = useRef(false);
+  const mutedRef = useRef(muted);
   const expandButtonRef = useRef<HTMLButtonElement>(null);
   const playButtonRef = useRef<HTMLButtonElement>(null);
   const focusAfterToggleRef = useRef(false);
@@ -360,6 +364,23 @@ const PeopleMusicPlayer = forwardRef<
   useEffect(() => {
     onStatusChange?.(status);
   }, [status, onStatusChange]);
+
+  const applyMuteState = useCallback((player: YTPlayer | null) => {
+    if (!player) return;
+    try {
+      if (mutedRef.current) player.mute();
+      else player.unMute();
+    } catch {
+      // The player may not be fully initialised yet.
+    }
+  }, []);
+
+  // Mirror the site-wide mute into the YouTube player without touching
+  // playback: a muted player keeps playing silently at its current position.
+  useEffect(() => {
+    mutedRef.current = muted;
+    applyMuteState(playerRef.current);
+  }, [applyMuteState, muted]);
 
   const switchTrack = useCallback((index: number) => {
     const next =
@@ -413,6 +434,7 @@ const PeopleMusicPlayer = forwardRef<
               if (disposed) return;
               playerRef.current = event.target;
               setStatus("ready");
+              applyMuteState(event.target);
               if (wantsPlayRef.current) {
                 try {
                   event.target.playVideo();
@@ -490,7 +512,7 @@ const PeopleMusicPlayer = forwardRef<
         createdElement?.remove();
       }
     };
-  }, [switchTrack]);
+  }, [applyMuteState, switchTrack]);
 
   // Move keyboard focus into the expanded player, and back to the card when
   // it collapses, so the click-to-expand overlay never strands focus.
@@ -506,7 +528,7 @@ const PeopleMusicPlayer = forwardRef<
     const player = playerRef.current;
     if (!player || status !== "ready") return;
     try {
-      player.unMute();
+      applyMuteState(player);
       player.playVideo();
     } catch {
       // The state change listener will reflect whatever YouTube decides.
@@ -534,6 +556,7 @@ const PeopleMusicPlayer = forwardRef<
       player.pauseVideo();
     } else {
       wantsPlayRef.current = true;
+      applyMuteState(player);
       player.playVideo();
     }
   };

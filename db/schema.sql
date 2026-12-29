@@ -137,3 +137,29 @@ alter table working_checkins
 
 alter table working_checkins
   add column if not exists updated_at timestamptz not null default now();
+
+-- mdeyOS Presence: live "online now" visitor counter.
+-- Each row is one browser currently (or recently) on the public site; only a
+-- SHA-256 hash of a random browser token is stored. Rows whose last_seen_at is
+-- older than the active window (45s) are ignored and pruned by heartbeats.
+create table if not exists site_presence (
+  visitor_hash text primary key,
+  first_seen_at timestamptz not null default now(),
+  last_seen_at timestamptz not null default now()
+);
+
+create index if not exists site_presence_last_seen_idx
+  on site_presence (last_seen_at);
+
+-- mdeyOS Presence: all-time unique visitors ledger.
+-- One row per browser that has ever been counted; the hash matches the
+-- site_presence token. Rows are never pruned. Backfill browsers that were
+-- online when this table was introduced.
+create table if not exists site_visitors (
+  visitor_hash text primary key,
+  first_seen_at timestamptz not null default now()
+);
+
+insert into site_visitors (visitor_hash, first_seen_at)
+select visitor_hash, first_seen_at from site_presence
+on conflict (visitor_hash) do nothing;

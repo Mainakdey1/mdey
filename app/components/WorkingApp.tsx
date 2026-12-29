@@ -12,6 +12,7 @@ import type {
   WorkingCheckinsResponse,
 } from "../lib/working";
 import RoomAppHeader from "./RoomAppHeader";
+import { AudioSpeakerGlyph, useSiteAudio } from "./SiteAudio";
 import WorkingConsistencyChart from "./WorkingConsistencyChart";
 
 interface WorkingAppProps {
@@ -114,6 +115,7 @@ export default function WorkingApp({
   closing = false,
 }: WorkingAppProps) {
   const overlay = Boolean(onClose);
+  const siteAudio = useSiteAudio();
   const [leetcode, setLeetcode] = useState<LeetCodeActivityResponse | null>(
     null,
   );
@@ -459,6 +461,35 @@ export default function WorkingApp({
     <main className="relative flex min-h-dvh items-center justify-center overflow-hidden bg-[#0b0e14] px-5 py-16 font-sans text-white">
       {backdrop}
       {content}
+      {siteAudio.unlocked && (
+        <button
+          type="button"
+          onClick={siteAudio.toggleMute}
+          aria-label={
+            siteAudio.muted
+              ? "Unmute audio across the site"
+              : "Mute audio across the site"
+          }
+          aria-pressed={siteAudio.muted}
+          data-muted={siteAudio.muted}
+          data-testid="working-mute-toggle"
+          title={
+            siteAudio.muted
+              ? "Site audio muted — click to unmute everything"
+              : "Mute all site audio (soundtrack, music player, room sounds)"
+          }
+          className={`fixed top-4 right-4 z-30 flex size-9 items-center justify-center rounded-full border backdrop-blur-md transition hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70 sm:top-6 sm:right-6 ${
+            siteAudio.muted
+              ? "border-white/15 bg-white/[0.04] text-white/55 hover:border-white/30 hover:bg-white/10 hover:text-white/80"
+              : "border-white/20 bg-white/[0.07] text-white/80 hover:border-white/35 hover:bg-white/15 hover:text-white"
+          }`}
+        >
+          <AudioSpeakerGlyph
+            muted={siteAudio.muted}
+            className="size-[1.15rem]"
+          />
+        </button>
+      )}
     </main>
   );
 }

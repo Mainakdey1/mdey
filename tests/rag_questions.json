@@ -1,0 +1,99 @@
+[
+  {
+    "id": "q01",
+    "question": "Where does Mainak work right now?",
+    "answerable": true,
+    "expected_keywords": ["Truedax"],
+    "notes": "Current role — from experience bullets"
+  },
+  {
+    "id": "q02",
+    "question": "What is Mainak's favourite food?",
+    "answerable": false,
+    "expected_keywords": []
+  },
+  {    
+    "id": "q03",
+    "question": "What university did he attend?",
+    "answerable": true,
+    "expected_keywords": ["Engineering and Technology"]
+
+  },
+  {
+    "id": "q04",
+    "question": "What languages does Mainak use?",
+    "answerable": true,
+    "expected_keywords": ["Python"]
+  },
+  {
+    "id": "q05",
+    "question": "What is Mainak's favourite hobby?",
+    "answerable": false,
+    "expected_keywords": []
+  },
+  {
+    "id": "q06",
+    "question": "Does Mainak know Go?",
+    "answerable": true,
+    "expected_keywords": ["Go"]
+  },
+  {
+    "id": "q07",
+    "question": "Does he know Redis?",
+    "answerable": true,
+    "expected_keywords": ["Redis", "caching", "latency"]
+  },
+  {
+    "id": "q08",
+    "question": "What did he do at DevFusion?",
+    "answerable": true,
+    "expected_keywords": ["DevFusion", "telegram", "perplexity"],
+    "notes": "Previous role - from experience bullets"
+  },
+  {
+    "id": "q09",
+    "question": "What's his experience with caching?",
+    "answerable": true,
+    "expected_keywords": ["Redis", "caching", "granular", "latency"],
+    "notes": "Relevant experience — from experience bullets"
+  },
+  {
+    "id": "q10",
+    "question": "Does he have experience with React Native?",
+    "answerable": true,
+    "expected_keywords": ["Youtunein", "React Native"],
+    "notes": "Relevalnt experience — from Youtunein experience bullets at Betatestsolutions"
+  },
+  {
+    "id": "q11",
+    "question": "Where is Mainak's current salary?",
+    "answerable": false,
+    "expected_keywords": []
+  }, 
+  {
+    "id": "q12",
+    "question": "Has he worked at Google?",
+    "answerable": false,
+    "expected_keywords": []
+  },
+  {
+    "id": "q13",
+    "question": "What is hashenv built with?",
+    "answerable": true,
+    "expected_keywords": ["fastapi", "typer"]
+  },
+  {
+    "id": "q14",
+    "question": "What did Mainak do at Betatestsolutions?",
+    "answerable": true,
+    "expected_keywords": ["React Native", "Youtunein"],
+    "notes": "Previous role — from experience bullets"
+  },
+  {
+    "id": "q15",
+    "question": "Where is Mainak based in?",
+    "answerable": true,
+    "expected_keywords": ["Bengaluru"]
+  }
+
+]

@@ -254,6 +254,266 @@ body {
   }
 }
 
+/* Owner neon sign — the one public "I AM ONLINE" / "I AM OFFLINE" indicator,
+   shown in the bottom-left of the People room once Mainak has entered. Drawn
+   after a classic OPEN / WELCOME storefront sign, with the big word down: a
+   tilted ring of warm amber arcs and flank ticks wraps two rising words — a
+   small "I AM" (hot pink) tucked inside the top of the ring, over the larger
+   status word (electric cyan) that breaks past the ring at both ends. Both
+   words are drawn in the same hollow outline block style: every letter is a
+   closed contour of glass tubing. Every tube is a coloured stroke over a
+   white-hot core, lit
+   by three blurred passes (tight glow, halo, wide bloom) whose SVG filters
+   live in OwnerNeonSign. Offline keeps the same geometry with the tubes
+   switched off to unlit glass. It never captures pointer events and is sized
+   to stay clear of the phone's safe areas and the room chat tile. */
+.owner-neon-sign {
+  --lead-tube: #ff3fd0;
+  --lead-glow: rgba(255, 52, 205, 0.95);
+  --lead-halo: rgba(255, 52, 205, 0.62);
+  --lead-core: #ffe9fb;
+  --state-tube: #22ccff;
+  --state-glow: rgba(34, 204, 255, 0.95);
+  --state-halo: rgba(34, 204, 255, 0.62);
+  --state-core: #e9fbff;
+  --frame-tube: #ffa616;
+  --frame-glow: rgba(255, 166, 22, 0.95);
+  --frame-halo: rgba(255, 166, 22, 0.6);
+  --frame-core: #fff2d2;
+  position: absolute;
+  left: calc(1.05rem + env(safe-area-inset-left, 0px));
+  bottom: calc(0.9rem + env(safe-area-inset-bottom, 0px));
+  z-index: 30;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  /* 873 x 704 artwork; the height cap keeps the top of the ring under the
+     floating chat tile (~74% down, 132px tall on desktop) on short windows. */
+  width: clamp(84px, min(23vmin, calc(32vh - 107px)), 250px);
+  transform-origin: left bottom;
+  animation: owner-neon-appear 480ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.owner-neon-sign[data-state="offline"] {
+  --lead-tube: #7a4d69;
+  --lead-glow: rgba(255, 52, 205, 0);
+  --lead-halo: rgba(255, 52, 205, 0);
+  --lead-core: #a26c8a;
+  --state-tube: #43798a;
+  --state-glow: rgba(34, 204, 255, 0);
+  --state-halo: rgba(34, 204, 255, 0);
+  --state-core: #78a9b8;
+  --frame-tube: #8a7040;
+  --frame-glow: rgba(255, 166, 22, 0);
+  --frame-halo: rgba(255, 166, 22, 0);
+  --frame-core: #ae9260;
+}
+
+.owner-neon-sign__svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.owner-neon-sign__art {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  isolation: isolate;
+}
+
+/* Per-group palette + stroke geometry. Widths and blur sigmas are in each
+   group's own units: the ring is drawn 1:1, "I AM" at 1.16x and the status
+   word at 1.7x, so those two carry values divided by their scale. */
+.owner-neon-sign__arcs {
+  --tube: var(--frame-tube);
+  --glow: var(--frame-glow);
+  --halo: var(--frame-halo);
+  --core: var(--frame-core);
+  --tube-w: 11.5;
+  --core-w: 4.2;
+  --glow-w: 22;
+  --halo-w: 44;
+  --bloom-w: 70;
+  --glow-o: 1;
+  --halo-o: 0.95;
+  --bloom-o: 0.8;
+}
+
+/* Both words are the same outline type style: one shared set of glyph-space
+   widths, opacities and blur sigmas. Each group divides them by its draw
+   scale, so the bigger word simply carries proportionally bigger tubes. */
+.owner-neon-sign__lead {
+  --tube: var(--lead-tube);
+  --glow: var(--lead-glow);
+  --halo: var(--lead-halo);
+  --core: var(--lead-core);
+  --tube-w: 6.03;
+  --core-w: 2.07;
+  --glow-w: 13.8;
+  --halo-w: 27.6;
+  --bloom-w: 44.8;
+  --glow-o: 1;
+  --halo-o: 0.9;
+  --bloom-o: 0.72;
+}
+
+.owner-neon-sign__state {
+  --tube: var(--state-tube);
+  --glow: var(--state-glow);
+  --halo: var(--state-halo);
+  --core: var(--state-core);
+  --tube-w: 6.03;
+  --core-w: 2.07;
+  --glow-w: 13.8;
+  --halo-w: 27.6;
+  --bloom-w: 44.8;
+  --glow-o: 1;
+  --halo-o: 0.9;
+  --bloom-o: 0.72;
+}
+
+/* Stacked passes per tube: wide bloom, halo, tight glow (all screen-blended
+   light), then the coloured tube and its white-hot core. */
+.owner-neon-sign__bloom {
+  stroke: var(--halo);
+  stroke-width: var(--bloom-w);
+  opacity: var(--bloom-o);
+  mix-blend-mode: screen;
+}
+
+.owner-neon-sign__halo {
+  stroke: var(--halo);
+  stroke-width: var(--halo-w);
+  opacity: var(--halo-o);
+  mix-blend-mode: screen;
+}
+
+.owner-neon-sign__glow {
+  stroke: var(--glow);
+  stroke-width: var(--glow-w);
+  opacity: var(--glow-o);
+  mix-blend-mode: screen;
+}
+
+.owner-neon-sign__tube {
+  stroke: var(--tube);
+  stroke-width: var(--tube-w);
+}
+
+.owner-neon-sign__core {
+  stroke: var(--core);
+  stroke-width: var(--core-w);
+}
+
+/* Blur filters are defined inline in OwnerNeonSign so their regions can be
+   widened past the default 10% margin; the default clips the biggest bloom. */
+.owner-neon-sign__arcs .owner-neon-sign__bloom {
+  filter: url(#owner-neon-arcs-bloom);
+}
+
+.owner-neon-sign__arcs .owner-neon-sign__halo {
+  filter: url(#owner-neon-arcs-halo);
+}
+
+.owner-neon-sign__arcs .owner-neon-sign__glow {
+  filter: url(#owner-neon-arcs-glow);
+}
+
+.owner-neon-sign__lead .owner-neon-sign__bloom {
+  filter: url(#owner-neon-lead-bloom);
+}
+
+.owner-neon-sign__lead .owner-neon-sign__halo {
+  filter: url(#owner-neon-lead-halo);
+}
+
+.owner-neon-sign__lead .owner-neon-sign__glow {
+  filter: url(#owner-neon-lead-glow);
+}
+
+.owner-neon-sign__state .owner-neon-sign__bloom {
+  filter: url(#owner-neon-state-bloom);
+}
+
+.owner-neon-sign__state .owner-neon-sign__halo {
+  filter: url(#owner-neon-state-halo);
+}
+
+.owner-neon-sign__state .owner-neon-sign__glow {
+  filter: url(#owner-neon-state-glow);
+}
+
+.owner-neon-sign[data-state="online"] .owner-neon-sign__state {
+  animation: owner-neon-flicker 6s linear infinite;
+}
+
+@keyframes owner-neon-appear {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes owner-neon-flicker {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  40% {
+    opacity: 1;
+  }
+  41% {
+    opacity: 0.84;
+  }
+  42% {
+    opacity: 1;
+  }
+  43% {
+    opacity: 0.92;
+  }
+  44% {
+    opacity: 1;
+  }
+  70% {
+    opacity: 1;
+  }
+  71% {
+    opacity: 0.88;
+  }
+  72% {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 767px) {
+  .owner-neon-sign {
+    left: calc(0.8rem + env(safe-area-inset-left, 0px));
+    bottom: calc(0.8rem + env(safe-area-inset-bottom, 0px));
+    width: clamp(100px, min(36vmin, calc(34.7vh - 77px)), 190px);
+  }
+}
+
+/* Short landscape windows: shrink the sign so it stays clear of the
+   bottom-left orbit tile (the chat tile sits around 71–72% height). */
+@media (max-height: 560px) {
+  .owner-neon-sign {
+    bottom: calc(0.55rem + env(safe-area-inset-bottom, 0px));
+    width: clamp(72px, 20vmin, 150px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .owner-neon-sign,
+  .owner-neon-sign[data-state="online"] .owner-neon-sign__state {
+    animation: none;
+  }
+}
+
 /* Beveled frosted-glass icon tiles used by the People room orbit and corner
    controls. The outer edge is a bright white rim, with inset bevel highlights
    top-left and soft shadowing bottom-right so each tile reads as thick glass. */

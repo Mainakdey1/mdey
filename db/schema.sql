@@ -204,3 +204,16 @@ alter table site_visitors add column if not exists device text;
 alter table site_visitors add column if not exists browser text;
 alter table site_visitors add column if not exists os text;
 alter table site_visitors add column if not exists first_referrer_host text;
+
+-- mdeyOS Presence: single-row owner online status shown as the neon sign in
+-- the People room. 'auto' follows admin heartbeats in last_seen_at (online for
+-- 90s after the latest beat); 'online' is a manual override that lasts until
+-- status_until (null means until changed); 'offline' always shows offline.
+create table if not exists owner_presence (
+  id text primary key default 'owner',
+  status text not null default 'auto',
+  status_until timestamptz,
+  last_seen_at timestamptz,
+  updated_at timestamptz not null default now(),
+  constraint owner_presence_status_check check (status in ('auto', 'online', 'offline'))
+);

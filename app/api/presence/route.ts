@@ -16,7 +16,8 @@ import {
  * last_seen_at and returns the number of visitors active in the last 45s;
  * `leave: true` removes the visitor immediately and returns the remaining
  * count. Both responses also carry `totalVisitors`, the all-time unique
- * browser count from the durable site_visitors ledger. Works across
+ * browser count from the durable site_visitors ledger, and `ownerOnline`,
+ * whether the neon sign in the People room should read "online". Works across
  * serverless instances because the counts live in Neon.
  */
 
@@ -76,7 +77,7 @@ export async function POST(request: NextRequest) {
 
   if (!hasDatabase()) {
     return NextResponse.json(
-      { online: null, totalVisitors: null, available: false },
+      { online: null, totalVisitors: null, ownerOnline: null, available: false },
       { headers: NO_STORE },
     );
   }
@@ -99,6 +100,7 @@ export async function POST(request: NextRequest) {
       {
         online: counts.online,
         totalVisitors: counts.totalVisitors,
+        ownerOnline: counts.ownerOnline ?? null,
         available: true,
       },
       { headers: NO_STORE },
@@ -106,7 +108,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error("POST /api/presence database error:", error);
     return NextResponse.json(
-      { online: null, totalVisitors: null, available: false },
+      { online: null, totalVisitors: null, ownerOnline: null, available: false },
       { status: 503, headers: NO_STORE },
     );
   }

@@ -542,11 +542,25 @@ export function visitorCookieOptions() {
 /** A visitor counts as "online" if seen within this many seconds. */
 export const PRESENCE_ACTIVE_SECONDS = 45;
 
+/** The owner stays online for this long after their latest admin heartbeat. */
+export const OWNER_PRESENCE_ACTIVE_SECONDS = 90;
+
+export type OwnerPresenceStatus = "auto" | "online" | "offline";
+
+export interface OwnerPresenceState {
+  status: OwnerPresenceStatus;
+  online: boolean;
+  lastSeenAt: string | null;
+  statusUntil: string | null;
+}
+
 export interface PresenceCounts {
   /** Visitors active in the last PRESENCE_ACTIVE_SECONDS (incl. this one). */
   online: number;
   /** Unique browsers that have ever been counted (durable ledger). */
   totalVisitors: number;
+  /** Whether the site owner is online, or null when the database is down. */
+  ownerOnline?: boolean | null;
 }
 
 /**
@@ -564,7 +578,7 @@ export async function touchPresence(
   visitorHash: string,
 ): Promise<PresenceCounts> {
   const sql = getSql();
-  if (!sql) return { online: 0, totalVisitors: 0 };
+  if (!sql) return { online: 0, totalVisitors: 0, ownerOnline: null };
   const rows = await sql`
     with added as (
       insert into site_visitors (visitor_hash, first_seen_at)
@@ -598,12 +612,31 @@ export async function touchPresence(
       (
         (select count(*)::int from site_visitors)
         + (select count(*)::int from added)
-      ) as total_visitors
+      ) as total_visitors,
+      coalesce(
+        (
+          select case
+            when op.status = 'offline' then false
+            when op.status = 'online'
+                 and (op.status_until is null or op.status_until > now()) then true
+            else op.last_seen_at is not null
+                 and op.last_seen_at > now() - make_interval(secs => ${OWNER_PRESENCE_ACTIVE_SECONDS})
+          end
+          from owner_presence op
+          where op.id = 'owner'
+        ),
+        false
+      ) as owner_online
   `;
-  const row = (rows[0] ?? {}) as { online?: number; total_visitors?: number };
+  const row = (rows[0] ?? {}) as {
+    online?: number;
+    total_visitors?: number;
+    owner_online?: boolean;
+  };
   return {
     online: Number(row.online ?? 0),
     totalVisitors: Number(row.total_visitors ?? 0),
+    ownerOnline: Boolean(row.owner_online),
   };
 }
 
@@ -616,7 +649,7 @@ export async function leavePresence(
   visitorHash: string,
 ): Promise<PresenceCounts> {
   const sql = getSql();
-  if (!sql) return { online: 0, totalVisitors: 0 };
+  if (!sql) return { online: 0, totalVisitors: 0, ownerOnline: null };
   const rows = await sql`
     with gone as (
       delete from site_presence
@@ -630,13 +663,174 @@ export async function leavePresence(
         where last_seen_at > now() - make_interval(secs => ${PRESENCE_ACTIVE_SECONDS})
           and visitor_hash <> ${visitorHash}
       ) as online,
-      (select count(*)::int from site_visitors) as total_visitors
+      (select count(*)::int from site_visitors) as total_visitors,
+      coalesce(
+        (
+          select case
+            when op.status = 'offline' then false
+            when op.status = 'online'
+                 and (op.status_until is null or op.status_until > now()) then true
+            else op.last_seen_at is not null
+                 and op.last_seen_at > now() - make_interval(secs => ${OWNER_PRESENCE_ACTIVE_SECONDS})
+          end
+          from owner_presence op
+          where op.id = 'owner'
+        ),
+        false
+      ) as owner_online
   `;
-  const row = (rows[0] ?? {}) as { online?: number; total_visitors?: number };
+  const row = (rows[0] ?? {}) as {
+    online?: number;
+    total_visitors?: number;
+    owner_online?: boolean;
+  };
   return {
     online: Number(row.online ?? 0),
     totalVisitors: Number(row.total_visitors ?? 0),
+    ownerOnline: Boolean(row.owner_online),
   };
+}
+
+/* ----------------------------- owner presence ----------------------------- */
+
+interface OwnerPresenceRow {
+  status?: unknown;
+  last_seen_at?: unknown;
+  status_until?: unknown;
+  online?: unknown;
+}
+
+function toIsoString(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  const date = value instanceof Date ? value : new Date(String(value));
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function mapOwnerPresenceRow(row: OwnerPresenceRow): OwnerPresenceState {
+  const status: OwnerPresenceStatus =
+    row.status === "online" || row.status === "offline" ? row.status : "auto";
+  return {
+    status,
+    online: Boolean(row.online),
+    lastSeenAt: toIsoString(row.last_seen_at),
+    statusUntil: status === "online" ? toIsoString(row.status_until) : null,
+  };
+}
+
+const OWNER_PRESENCE_OFFLINE: OwnerPresenceState = {
+  status: "auto",
+  online: false,
+  lastSeenAt: null,
+  statusUntil: null,
+};
+
+/**
+ * Record an admin heartbeat. This only moves last_seen_at; it never changes
+ * status, so a manual "Appear offline" or "Online" override survives beats.
+ */
+export async function touchOwnerPresence(): Promise<OwnerPresenceState> {
+  const sql = getSql();
+  if (!sql) return OWNER_PRESENCE_OFFLINE;
+  const rows = await sql`
+    with upserted as (
+      insert into owner_presence (id, last_seen_at, updated_at)
+      values ('owner', now(), now())
+      on conflict (id) do update
+        set last_seen_at = excluded.last_seen_at,
+            updated_at = now()
+      returning status, last_seen_at, status_until
+    )
+    select
+      case
+        when status = 'online' and status_until is not null and status_until <= now()
+          then 'auto'
+        else status
+      end as status,
+      last_seen_at,
+      status_until,
+      case
+        when status = 'offline' then false
+        when status = 'online'
+             and (status_until is null or status_until > now()) then true
+        else last_seen_at > now() - make_interval(secs => ${OWNER_PRESENCE_ACTIVE_SECONDS})
+      end as online
+    from upserted
+  `;
+  const row = rows[0] as OwnerPresenceRow | undefined;
+  return row ? mapOwnerPresenceRow(row) : OWNER_PRESENCE_OFFLINE;
+}
+
+/**
+ * Set the manual override. `ttlMinutes` only applies to status "online":
+ * null means stay online until changed, a number expires after that many
+ * minutes. "auto" and "offline" always clear status_until.
+ */
+export async function setOwnerPresence(
+  status: OwnerPresenceStatus,
+  ttlMinutes: number | null,
+): Promise<OwnerPresenceState> {
+  const sql = getSql();
+  if (!sql) return OWNER_PRESENCE_OFFLINE;
+  const until =
+    status === "online" && ttlMinutes !== null
+      ? new Date(Date.now() + ttlMinutes * 60_000).toISOString()
+      : null;
+  const rows = await sql`
+    with upserted as (
+      insert into owner_presence (id, status, status_until, updated_at)
+      values ('owner', ${status}, ${until}::timestamptz, now())
+      on conflict (id) do update
+        set status = excluded.status,
+            status_until = excluded.status_until,
+            updated_at = now()
+      returning status, last_seen_at, status_until
+    )
+    select
+      case
+        when status = 'online' and status_until is not null and status_until <= now()
+          then 'auto'
+        else status
+      end as status,
+      last_seen_at,
+      status_until,
+      case
+        when status = 'offline' then false
+        when status = 'online'
+             and (status_until is null or status_until > now()) then true
+        else last_seen_at is not null
+             and last_seen_at > now() - make_interval(secs => ${OWNER_PRESENCE_ACTIVE_SECONDS})
+      end as online
+    from upserted
+  `;
+  const row = rows[0] as OwnerPresenceRow | undefined;
+  return row ? mapOwnerPresenceRow(row) : OWNER_PRESENCE_OFFLINE;
+}
+
+/** Current owner status; a missing row means offline in auto mode. */
+export async function getOwnerPresence(): Promise<OwnerPresenceState> {
+  const sql = getSql();
+  if (!sql) return OWNER_PRESENCE_OFFLINE;
+  const rows = await sql`
+    select
+      case
+        when status = 'online' and status_until is not null and status_until <= now()
+          then 'auto'
+        else status
+      end as status,
+      last_seen_at,
+      status_until,
+      case
+        when status = 'offline' then false
+        when status = 'online'
+             and (status_until is null or status_until > now()) then true
+        else last_seen_at is not null
+             and last_seen_at > now() - make_interval(secs => ${OWNER_PRESENCE_ACTIVE_SECONDS})
+      end as online
+    from owner_presence
+    where id = 'owner'
+  `;
+  const row = rows[0] as OwnerPresenceRow | undefined;
+  return row ? mapOwnerPresenceRow(row) : OWNER_PRESENCE_OFFLINE;
 }
 
 /* ------------------------------ site visits ------------------------------- */

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
+import AdminOwnerPresenceControl from "./AdminOwnerPresenceControl";
 
 interface AdminShellProps {
   adminEmail: string;
@@ -115,6 +116,7 @@ export default function AdminShell({ adminEmail, children }: AdminShellProps) {
             </button>
           </div>
         </div>
+        <AdminOwnerPresenceControl />
         {error && (
           <p
             role="alert"

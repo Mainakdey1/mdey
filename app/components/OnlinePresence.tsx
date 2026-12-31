@@ -19,7 +19,8 @@ import { getPresenceId } from "../lib/browserId";
  * API) identifies this browser. While the tab is visible on a public page we
  * heartbeat every 15s; hiding or closing the tab sends an immediate leave so
  * the shared count on /api/presence drops right away. The admin area is
- * excluded and leaves the count when entered.
+ * excluded and leaves the count when entered. Each heartbeat also carries
+ * `ownerOnline`, whether the neon sign in the People room should read online.
  */
 
 const PRESENCE_ENDPOINT = "/api/presence";
@@ -58,11 +59,14 @@ interface OnlinePresenceValue {
   online: number | null;
   /** Unique browsers that have ever visited the public site. */
   totalVisitors: number | null;
+  /** Whether Mainak is online, or null until known/unavailable. */
+  ownerOnline: boolean | null;
 }
 
 const OnlinePresenceContext = createContext<OnlinePresenceValue>({
   online: null,
   totalVisitors: null,
+  ownerOnline: null,
 });
 
 export function useOnlinePresence(): OnlinePresenceValue {
@@ -75,6 +79,7 @@ export function OnlinePresenceProvider({ children }: { children: ReactNode }) {
   const routeAllowed = pathname !== null && !pathname.startsWith("/admin");
   const [online, setOnline] = useState<number | null>(null);
   const [totalVisitors, setTotalVisitors] = useState<number | null>(null);
+  const [ownerOnline, setOwnerOnline] = useState<boolean | null>(null);
   const pendingLeaveRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -111,7 +116,11 @@ export function OnlinePresenceProvider({ children }: { children: ReactNode }) {
           .then((response) => (response.ok ? response.json() : null))
           .then(
             (
-              data: { online?: unknown; totalVisitors?: unknown } | null,
+              data: {
+                online?: unknown;
+                totalVisitors?: unknown;
+                ownerOnline?: unknown;
+              } | null,
             ) => {
               if (disposed || !data) return;
               if (data.online === null) setOnline(null);
@@ -119,6 +128,10 @@ export function OnlinePresenceProvider({ children }: { children: ReactNode }) {
               if (data.totalVisitors === null) setTotalVisitors(null);
               else if (typeof data.totalVisitors === "number") {
                 setTotalVisitors(data.totalVisitors);
+              }
+              if (data.ownerOnline === null) setOwnerOnline(null);
+              else if (typeof data.ownerOnline === "boolean") {
+                setOwnerOnline(data.ownerOnline);
               }
             },
           )
@@ -182,8 +195,8 @@ export function OnlinePresenceProvider({ children }: { children: ReactNode }) {
   }, [routeAllowed]);
 
   const value = useMemo<OnlinePresenceValue>(
-    () => ({ online, totalVisitors }),
-    [online, totalVisitors],
+    () => ({ online, totalVisitors, ownerOnline }),
+    [online, totalVisitors, ownerOnline],
   );
 
   return (

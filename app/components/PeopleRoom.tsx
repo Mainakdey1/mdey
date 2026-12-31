@@ -73,6 +73,7 @@ import PeopleMusicToggle from "./PeopleMusicToggle";
 import PeopleSnow, { useSnowMode } from "./PeopleSnow";
 import PeopleSnowToggle from "./PeopleSnowToggle";
 import { useSiteAudio } from "./SiteAudio";
+import OwnerNeonSign from "./OwnerNeonSign";
 import VisitorScroll from "./VisitorScroll";
 import PersonProfile from "./PersonProfile";
 import ThoughtsApp from "./ThoughtsApp";
@@ -2153,11 +2154,14 @@ export default function PeopleRoom({ onExit }: PeopleRoomProps) {
 
       {/* The Ledger of Wanderers: hidden until Mainak is dropped into the room. */}
       {phase === "entered" && (
-        <VisitorScroll
-          online={onlineNow}
-          totalVisitors={totalVisitors}
-          notesCount={getAllThoughts().length}
-        />
+        <>
+          <VisitorScroll
+            online={onlineNow}
+            totalVisitors={totalVisitors}
+            notesCount={getAllThoughts().length}
+          />
+          <OwnerNeonSign />
+        </>
       )}
 
       {/* Top-right utility controls: Exit, snow mode, music equalizer toggle. */}

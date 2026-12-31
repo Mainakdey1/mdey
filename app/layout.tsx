@@ -10,6 +10,7 @@ import {
 import { OnlinePresenceProvider } from "./components/OnlinePresence";
 import { SiteAudioProvider } from "./components/SiteAudio";
 import VisitTracker from "./components/VisitTracker";
+import { SITE_URL } from "./lib/site";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -56,6 +57,7 @@ const imFellEnglish = IM_Fell_English({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
   title: "Mainak Dey",
   description:
     "The portfolio of Mainak Dey, an applied AI engineer building RAG pipelines, hybrid vector search systems and backend services.",

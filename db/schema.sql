@@ -163,3 +163,44 @@ create table if not exists site_visitors (
 insert into site_visitors (visitor_hash, first_seen_at)
 select visitor_hash, first_seen_at from site_presence
 on conflict (visitor_hash) do nothing;
+
+-- mdeyOS Visits: first-party, anonymous page-view log used by /admin/visitors.
+-- One row per tracked page view. Only SHA-256 hashes of the browser token and
+-- tab-session token are stored, plus the normalised path, external referrer
+-- host, campaign tags, coarse country (ISO-2) and UA-derived device class.
+-- No raw IP, User-Agent, full referrer URL or precise location is stored.
+create table if not exists site_visits (
+  id bigserial primary key,
+  visitor_hash text not null,
+  session_hash text not null,
+  path text not null,
+  referrer_host text,
+  utm_source text,
+  utm_medium text,
+  utm_campaign text,
+  country text,
+  device text,
+  browser text,
+  os text,
+  dwell_ms integer,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists site_visits_created_at_idx
+  on site_visits (created_at);
+
+create index if not exists site_visits_visitor_idx
+  on site_visits (visitor_hash, created_at);
+
+-- Per-browser summary columns on the existing all-time ledger. Visitors added
+-- by heartbeats alone keep the defaults until their first tracked page view.
+alter table site_visitors add column if not exists last_seen_at timestamptz;
+alter table site_visitors add column if not exists visits integer not null default 0;
+alter table site_visitors add column if not exists pageviews integer not null default 0;
+alter table site_visitors add column if not exists first_path text;
+alter table site_visitors add column if not exists last_path text;
+alter table site_visitors add column if not exists country text;
+alter table site_visitors add column if not exists device text;
+alter table site_visitors add column if not exists browser text;
+alter table site_visitors add column if not exists os text;
+alter table site_visitors add column if not exists first_referrer_host text;

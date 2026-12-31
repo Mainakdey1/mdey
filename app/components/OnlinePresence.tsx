@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { usePathname } from "next/navigation";
+import { getPresenceId } from "../lib/browserId";
 
 /**
  * Live "online now" presence for the public site.
@@ -22,40 +23,8 @@ import { usePathname } from "next/navigation";
  */
 
 const PRESENCE_ENDPOINT = "/api/presence";
-const PRESENCE_ID_KEY = "mdey-presence-id";
-const PRESENCE_ID_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 const HEARTBEAT_MS = 15_000;
 const LEAVE_DEBOUNCE_MS = 200;
-
-let memoryPresenceId: string | null = null;
-
-function createPresenceId(): string {
-  try {
-    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-      return crypto.randomUUID();
-    }
-  } catch {
-    // Fall through to the random string below.
-  }
-  let id = "";
-  while (id.length < 32) {
-    id += Math.random().toString(36).slice(2);
-  }
-  return id.slice(0, 32);
-}
-
-function getPresenceId(): string {
-  try {
-    const stored = window.localStorage.getItem(PRESENCE_ID_KEY);
-    if (stored && PRESENCE_ID_PATTERN.test(stored)) return stored;
-    const created = createPresenceId();
-    window.localStorage.setItem(PRESENCE_ID_KEY, created);
-    return created;
-  } catch {
-    if (!memoryPresenceId) memoryPresenceId = createPresenceId();
-    return memoryPresenceId;
-  }
-}
 
 /** Best-effort leave signal that survives tab close / page unload. */
 function sendPresenceLeave(id: string) {

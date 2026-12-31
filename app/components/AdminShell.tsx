@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 
 interface AdminShellProps {
@@ -10,8 +10,14 @@ interface AdminShellProps {
 }
 
 /** Chrome around the authenticated admin pages, plus sign out. */
+const NAV_ITEMS = [
+  { href: "/admin", label: "Check-ins" },
+  { href: "/admin/visitors", label: "Visitors" },
+] as const;
+
 export default function AdminShell({ adminEmail, children }: AdminShellProps) {
   const router = useRouter();
+  const pathname = usePathname();
   const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -57,13 +63,38 @@ export default function AdminShell({ adminEmail, children }: AdminShellProps) {
                 mdey admin
               </p>
               <p className="text-[9px] font-semibold tracking-[0.2em] text-white/35 uppercase">
-                Working check-ins
+                Admin console
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
-            <span className="hidden max-w-48 truncate text-white/45 sm:inline">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <nav
+              aria-label="Admin sections"
+              className="flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.03] p-1"
+            >
+              {NAV_ITEMS.map((item) => {
+                const active =
+                  item.href === "/admin"
+                    ? pathname === "/admin"
+                    : pathname === item.href || pathname.startsWith(`${item.href}/`);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    aria-current={active ? "page" : undefined}
+                    className={`rounded-full px-3 py-1.5 font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/60 ${
+                      active
+                        ? "bg-white/15 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]"
+                        : "text-white/50 hover:text-white/85"
+                    }`}
+                  >
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </nav>
+            <span className="hidden max-w-48 truncate text-white/45 lg:inline">
               {adminEmail}
             </span>
             <Link

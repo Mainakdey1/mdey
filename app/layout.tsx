@@ -9,6 +9,7 @@ import {
 } from "next/font/google";
 import { OnlinePresenceProvider } from "./components/OnlinePresence";
 import { SiteAudioProvider } from "./components/SiteAudio";
+import VisitTracker from "./components/VisitTracker";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -100,7 +101,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         suppressHydrationWarning
       >
         <SiteAudioProvider>
-          <OnlinePresenceProvider>{children}</OnlinePresenceProvider>
+          <OnlinePresenceProvider>
+            {children}
+            <VisitTracker />
+          </OnlinePresenceProvider>
         </SiteAudioProvider>
       </body>
     </html>

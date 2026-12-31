@@ -19,6 +19,11 @@ import {
   type CreateChibiInput,
   type UpdateChibiInput,
 } from "./visitor";
+import type {
+  VisitRange,
+  VisitStats,
+  VisitTotals,
+} from "./tracking";
 
 export interface VisitorRow {
   id: string;
@@ -631,5 +636,295 @@ export async function leavePresence(
   return {
     online: Number(row.online ?? 0),
     totalVisitors: Number(row.total_visitors ?? 0),
+  };
+}
+
+/* ------------------------------ site visits ------------------------------- */
+
+export interface SiteVisitInput {
+  visitorHash: string;
+  sessionHash: string;
+  path: string;
+  referrerHost: string | null;
+  utmSource: string | null;
+  utmMedium: string | null;
+  utmCampaign: string | null;
+  country: string | null;
+  device: string | null;
+  browser: string | null;
+  os: string | null;
+}
+
+/**
+ * Record one page view and refresh the per-browser summary on the visitor
+ * ledger in a single round trip. `visits` only advances on the first page view
+ * of a session for that browser; `pageviews` advances every time.
+ */
+export async function insertSiteVisit(
+  input: SiteVisitInput,
+): Promise<string | null> {
+  const sql = getSql();
+  if (!sql) return null;
+  const rows = await sql`
+    with prior as (
+      select exists (
+        select 1 from site_visits
+        where visitor_hash = ${input.visitorHash}
+          and session_hash = ${input.sessionHash}
+      ) as session_seen
+    ),
+    visit as (
+      insert into site_visits (
+        visitor_hash, session_hash, path, referrer_host,
+        utm_source, utm_medium, utm_campaign,
+        country, device, browser, os
+      )
+      values (
+        ${input.visitorHash}, ${input.sessionHash}, ${input.path},
+        ${input.referrerHost},
+        ${input.utmSource}, ${input.utmMedium}, ${input.utmCampaign},
+        ${input.country}, ${input.device}, ${input.browser}, ${input.os}
+      )
+      returning id
+    ),
+    summary as (
+      insert into site_visitors (
+        visitor_hash, first_seen_at, last_seen_at, visits, pageviews,
+        first_path, last_path, country, device, browser, os,
+        first_referrer_host
+      )
+      values (
+        ${input.visitorHash}, now(), now(), 1, 1,
+        ${input.path}, ${input.path}, ${input.country},
+        ${input.device}, ${input.browser}, ${input.os},
+        ${input.referrerHost}
+      )
+      on conflict (visitor_hash) do update set
+        last_seen_at = now(),
+        visits = site_visitors.visits
+          + case when (select session_seen from prior) then 0 else 1 end,
+        pageviews = site_visitors.pageviews + 1,
+        first_path = coalesce(site_visitors.first_path, excluded.first_path),
+        last_path = excluded.last_path,
+        country = coalesce(excluded.country, site_visitors.country),
+        device = coalesce(excluded.device, site_visitors.device),
+        browser = coalesce(excluded.browser, site_visitors.browser),
+        os = coalesce(excluded.os, site_visitors.os),
+        first_referrer_host = coalesce(
+          site_visitors.first_referrer_host,
+          excluded.first_referrer_host
+        )
+      returning 1
+    )
+    select id::text as id from visit
+  `;
+  const row = (rows[0] ?? {}) as { id?: string };
+  return row.id ?? null;
+}
+
+/** Extend the visible dwell time of a visit; later beacons can only add. */
+export async function updateSiteVisitDwell(
+  visitId: string,
+  visitorHash: string,
+  dwellMs: number,
+): Promise<boolean> {
+  const sql = getSql();
+  if (!sql) return false;
+  const rows = await sql`
+    update site_visits
+    set dwell_ms = greatest(coalesce(dwell_ms, 0), ${dwellMs})
+    where id = ${visitId}::bigint
+      and visitor_hash = ${visitorHash}
+    returning id
+  `;
+  return rows.length > 0;
+}
+
+/** Drop page-view rows older than the 12-month retention window. */
+export async function pruneOldSiteVisits(): Promise<number> {
+  const sql = getSql();
+  if (!sql) return 0;
+  const rows = await sql`
+    delete from site_visits
+    where created_at < now() - interval '365 days'
+    returning 1
+  `;
+  return rows.length;
+}
+
+function visitSince(range: VisitRange): string | null {
+  if (range === "all") return null;
+  const days = range === "24h" ? 1 : range === "7d" ? 7 : 30;
+  return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+}
+
+function isoString(value: unknown): string {
+  if (value instanceof Date) return value.toISOString();
+  return new Date(String(value)).toISOString();
+}
+
+/** Aggregated visitor analytics for the admin Visitors tab. */
+export async function getVisitStats(range: VisitRange): Promise<VisitStats> {
+  const sql = getSql();
+  if (!sql) throw new Error("Database is not configured.");
+  const since = visitSince(range);
+
+  const [
+    totalsRows,
+    todayRows,
+    ledgerRows,
+    onlineRows,
+    pageRows,
+    referrerRows,
+    countryRows,
+    recentRows,
+  ] = await Promise.all([
+    sql`
+      select
+        count(*)::int as pageviews,
+        count(distinct visitor_hash)::int as visitors,
+        count(distinct (visitor_hash, session_hash))::int as visits,
+        round(avg(dwell_ms))::int as avg_dwell_ms
+      from site_visits
+      where (${since}::timestamptz is null or created_at >= ${since}::timestamptz)
+    `,
+    sql`
+      select
+        count(*)::int as pageviews,
+        count(distinct visitor_hash)::int as visitors
+      from site_visits
+      where (created_at at time zone 'Asia/Kolkata')::date
+        = (now() at time zone 'Asia/Kolkata')::date
+    `,
+    sql`select count(*)::int as unique_browsers from site_visitors`,
+    sql`
+      select count(*)::int as online
+      from site_presence
+      where last_seen_at > now() - make_interval(secs => ${PRESENCE_ACTIVE_SECONDS})
+    `,
+    sql`
+      select
+        path,
+        count(*)::int as pageviews,
+        count(distinct visitor_hash)::int as visitors
+      from site_visits
+      where (${since}::timestamptz is null or created_at >= ${since}::timestamptz)
+      group by path
+      order by pageviews desc, path asc
+      limit 8
+    `,
+    sql`
+      select
+        referrer_host,
+        count(*)::int as pageviews,
+        count(distinct visitor_hash)::int as visitors
+      from site_visits
+      where (${since}::timestamptz is null or created_at >= ${since}::timestamptz)
+      group by referrer_host
+      order by pageviews desc, referrer_host asc nulls last
+      limit 8
+    `,
+    sql`
+      select
+        country,
+        count(distinct visitor_hash)::int as visitors,
+        count(*)::int as pageviews
+      from site_visits
+      where (${since}::timestamptz is null or created_at >= ${since}::timestamptz)
+      group by country
+      order by visitors desc, pageviews desc
+      limit 8
+    `,
+    sql`
+      select
+        id::text as id, created_at, visitor_hash, session_hash, path,
+        referrer_host, country, device, browser, os, dwell_ms
+      from site_visits
+      where (${since}::timestamptz is null or created_at >= ${since}::timestamptz)
+      order by created_at desc, id desc
+      limit 50
+    `,
+  ]);
+
+  const totalsRow = (totalsRows[0] ?? {}) as {
+    pageviews?: number;
+    visitors?: number;
+    visits?: number;
+    avg_dwell_ms?: number | null;
+  };
+  const totals: VisitTotals = {
+    pageviews: Number(totalsRow.pageviews ?? 0),
+    visitors: Number(totalsRow.visitors ?? 0),
+    visits: Number(totalsRow.visits ?? 0),
+    avgDwellMs:
+      totalsRow.avg_dwell_ms === null || totalsRow.avg_dwell_ms === undefined
+        ? null
+        : Number(totalsRow.avg_dwell_ms),
+  };
+  const todayRow = (todayRows[0] ?? {}) as {
+    pageviews?: number;
+    visitors?: number;
+  };
+  const ledgerRow = (ledgerRows[0] ?? {}) as { unique_browsers?: number };
+  const onlineRow = (onlineRows[0] ?? {}) as { online?: number };
+
+  return {
+    range,
+    totals,
+    today: {
+      pageviews: Number(todayRow.pageviews ?? 0),
+      visitors: Number(todayRow.visitors ?? 0),
+    },
+    ledger: {
+      uniqueBrowsers: Number(ledgerRow.unique_browsers ?? 0),
+      online: Number(onlineRow.online ?? 0),
+    },
+    topPages: (pageRows as Array<Record<string, unknown>>).map((row) => ({
+      path: String(row.path ?? "/"),
+      pageviews: Number(row.pageviews ?? 0),
+      visitors: Number(row.visitors ?? 0),
+    })),
+    topReferrers: (referrerRows as Array<Record<string, unknown>>).map(
+      (row) => ({
+        referrerHost:
+          row.referrer_host === null || row.referrer_host === undefined
+            ? null
+            : String(row.referrer_host),
+        pageviews: Number(row.pageviews ?? 0),
+        visitors: Number(row.visitors ?? 0),
+      }),
+    ),
+    topCountries: (countryRows as Array<Record<string, unknown>>).map(
+      (row) => ({
+        country:
+          row.country === null || row.country === undefined
+            ? null
+            : String(row.country),
+        visitors: Number(row.visitors ?? 0),
+        pageviews: Number(row.pageviews ?? 0),
+      }),
+    ),
+    recent: (recentRows as Array<Record<string, unknown>>).map((row) => ({
+      id: String(row.id ?? ""),
+      createdAt: isoString(row.created_at),
+      visitor: String(row.visitor_hash ?? "").slice(0, 8),
+      session: String(row.session_hash ?? "").slice(0, 8),
+      path: String(row.path ?? "/"),
+      referrerHost:
+        row.referrer_host === null || row.referrer_host === undefined
+          ? null
+          : String(row.referrer_host),
+      country:
+        row.country === null || row.country === undefined
+          ? null
+          : String(row.country),
+      device: row.device === null || row.device === undefined ? null : String(row.device),
+      browser: row.browser === null || row.browser === undefined ? null : String(row.browser),
+      os: row.os === null || row.os === undefined ? null : String(row.os),
+      dwellMs:
+        row.dwell_ms === null || row.dwell_ms === undefined
+          ? null
+          : Number(row.dwell_ms),
+    })),
   };
 }

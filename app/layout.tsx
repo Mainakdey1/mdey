@@ -4,6 +4,7 @@ import {
   Geist_Mono,
   IM_Fell_English,
   Lora,
+  Pixelify_Sans,
   Pinyon_Script,
   Quicksand,
 } from "next/font/google";
@@ -56,6 +57,15 @@ const imFellEnglish = IM_Fell_English({
   preload: false,
 });
 
+// Chunky pixel face used by the Stardew-style portfolio page.
+const pixelifySans = Pixelify_Sans({
+  variable: "--font-pixel-face",
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  display: "swap",
+  preload: false,
+});
+
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: "Mainak Dey",
@@ -93,7 +103,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} ${quicksand.variable} ${lora.variable} ${pinyonScript.variable} ${imFellEnglish.variable} h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} ${quicksand.variable} ${lora.variable} ${pinyonScript.variable} ${imFellEnglish.variable} ${pixelifySans.variable} h-full antialiased`}
       // Browser extensions (Grammarly, ColorZilla, etc.) often inject
       // attributes onto <html>/<body> before React hydrates.
       suppressHydrationWarning

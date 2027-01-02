@@ -30,11 +30,11 @@ export interface SkillGroup {
 
 export const profile = {
   name: "Mainak Dey",
-  role: "Applied AI Engineer",
+  role: "Engineer",
   headline: "RAG pipelines, vector search, and the backend around them.",
-  bio: "I'm Mainak, an applied AI engineer based in Bengaluru. I build and tune RAG ingestion pipelines, vector search systems and the backend services around them, mostly in Python and TypeScript.",
+  bio: "I’m Mainak, prounounced Moinak, an engineer from a city called Kolkata and I’m currently based in Bengaluru. Professionally, I work with RAG, AI agents and backend engineering stuff. My language of preference is Python followed by “pls fix this deepseek”.",
   about:
-    "Most of my work lives in hybrid retrieval — sparse plus dense search — along with microservices, caching and API performance. I have a full-stack background too, so I can take a feature from the query layer through to the UI. I care about systems that stay fast under load and code that's easy for the next person to pick up.",
+    "This is obviously my personal website, inspired primarily by Stardew Valley, I LOVE gaming and play all sorts of games. I reached diamond in Valorant, although I’m Radiant from heart. I'm also a huge League nerd, and main Yone/Irelia/Yasuo. This website is still a work in progress and I'll keep adding all the cool stuff I will find here :)",
   contactBlurb:
     "I'm open to backend, AI and platform engineering roles. Email is the quickest way to reach me.",
   location: "Bengaluru, India",

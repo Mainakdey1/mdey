@@ -1785,7 +1785,7 @@ function makeTrainBannerTexture() {
     ctx.stroke();
 
     // Bold festive italic serif message.
-    const message = "Merry Christmas 2026";
+    const message = "Merry Christmas and a Happy New Year 2027";
     let fontSize = 170;
     while (fontSize > 40) {
       ctx.font = `italic 700 ${fontSize}px Georgia, "Times New Roman", serif`;
@@ -1856,7 +1856,7 @@ function makeTrainNumberBoardTexture() {
     ctx.fillStyle = sheen;
     ctx.fillRect(0, 0, 512, 144);
     ctx.strokeStyle = "#97a2b3";
-    ctx.lineWidth = 9;
+    ctx.lineWidth = 15;
     ctx.strokeRect(7, 7, 498, 130);
     ctx.font = '700 106px "Helvetica Neue", Arial, sans-serif';
     ctx.textAlign = "center";
